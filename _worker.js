@@ -234,7 +234,7 @@ async function mapLimit(items, limit, worker) {
     const runners = [];
     for (let i = 0; i < n; i++) {
         runners.push((async () => {
-            for (;;) {
+            for (; ;) {
                 const cur = cursor++;
                 if (cur >= items.length) return;
                 out[cur] = await worker(items[cur], cur);
@@ -578,7 +578,7 @@ function sockTransport(sock) {
             return this.take(n);
         },
         async readUntil(sep, max = 8192) {
-            for (;;) {
+            for (; ;) {
                 const i = indexOfBytes(buf, sep);
                 if (i >= 0) return this.take(i + sep.length);
                 if (buf.length > max) throw new Error("响应头过长");
@@ -742,7 +742,7 @@ async function tls13Handshake(t, serverName, kp) {
     let ss = new Uint8Array(8);
 
     let sh = null;
-    for (;;) {
+    for (; ;) {
         const r = await tlsReadRecord(t);
         if (r.type === 22) { sh = r.payload; break; }
         if (r.type === 20) continue;
@@ -840,7 +840,7 @@ async function tls13Handshake(t, serverName, kp) {
             return t.write(tlsRecord(23, ct));
         },
         async read() {
-            for (;;) {
+            for (; ;) {
                 const r = await tlsReadRecord(t);
                 if (r.type === 21) return { type: 21, data: r.payload };
                 if (r.type !== 23) continue;
@@ -857,7 +857,7 @@ async function tls13Handshake(t, serverName, kp) {
 function dechunk(p) {
     let o = "";
     let i = 0;
-    for (;;) {
+    for (; ;) {
         const e = p.indexOf("\r\n", i);
         if (e < 0) break;
         const n = parseInt(p.slice(i, e).trim(), 16);
@@ -891,7 +891,7 @@ async function tlsHttpRequest(sess, path, method, headers, bodyStr) {
 
     const chunks = [];
     let total = 0;
-    for (;;) {
+    for (; ;) {
         try {
             const r = await sess.read();
             if (r.type !== 23) break;
@@ -2270,9 +2270,10 @@ async function handleSub(env, url) {
     return new Response(body, {
         status: 200,
         headers: {
-            "content-type": "text/yaml; charset=utf-8",
-            "content-disposition": 'attachment; filename="warp.yaml"',
-            "cache-control": "no-store",
+            "content-type": "application/x-yaml; charset=utf-8",
+            "content-disposition": 'attachment; filename="Warp.yaml"',
+            "Profile-web-page-url": url.protocol + "//" + url.host,
+            "Cache-Control": "no-store",
             "profile-update-interval": "24",
         },
     });

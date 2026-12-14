@@ -25,6 +25,7 @@ name = "warp-yaml"
 main = "_worker.js"
 compatibility_date = "2024-11-06"
 workers_dev = true
+keep_vars = true
 
 # 注册链路会用 cloudflare:sockets 建立到公共代理的 TCP 连接
 compatibility_flags = []

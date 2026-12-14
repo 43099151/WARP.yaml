@@ -244,9 +244,10 @@ token = md5(md5(ADMIN + host + ua) + String(Date.now()))   // 32 位小写 hex
 - 响应头：
 
 ```
-content-type: text/yaml; charset=utf-8
-content-disposition: attachment; filename="warp.yaml"
-cache-control: no-store
+content-type: application/x-yaml; charset=utf-8
+content-disposition: attachment; filename="Warp.yaml"
+Profile-web-page-url: https://<当前请求的 host>
+Cache-Control: no-store
 profile-update-interval: 24
 ```
 
