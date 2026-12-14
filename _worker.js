@@ -1699,9 +1699,11 @@ async function handleReg(env, request) {
 }
 
 /* ============================================================================
- * 11. mihomo 配置模板（沿用 demo/注册warp.js 的已验证参数）
+ * 11. mihomo 订阅配置：模板内嵌 + 行级渲染（节点参数沿用 demo/注册warp.js 的已验证取值）
  * ========================================================================== */
 
+// 说明：ipv6 等全局字段由下方 MIHOMO_TEMPLATE 决定；CFG.enableIpv6 只控制节点内的 ipv6: 字段，
+// 打开它时需把模板里的 ipv6: false 同步改成 true。
 const CFG = {
     name: "Warp",
     mtu: 1280,
@@ -1710,6 +1712,252 @@ const CFG = {
     enableIpv6: false,
     伪装包: "0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737",
 };
+
+// mihomo 订阅模板：直接编辑下方 YAML 即可（__PROXIES__ / __NODE_NAMES__ 由 renderMihomoConfig 替换）。
+const MIHOMO_TEMPLATE = `
+# ============================================================================
+# mihomo 基础订阅模板（Warp.yaml 项目内置）
+# ----------------------------------------------------------------------------
+# 用途：
+#   本文件是「模板」，不是可直接使用的成品配置。生成器（_worker.js）读取本文件，
+#   完成两次占位符替换后输出最终订阅 YAML。分区顺序 = 最终输出字段顺序，请勿随意重排。
+#
+# 占位符（只有这两个，名字固定，请勿新增第三个）：
+#   __PROXIES__     位于 proxies: 之下，独占一行（保留 2 空格缩进）。
+#                   生成时被替换为节点列表项，每项以 "- " 开头、整体缩进 2 空格。
+#   __NODE_NAMES__  位于 proxy-groups 各分组的 proxies: 流式列表内。
+#                   生成时被替换为 "节点A", "节点B" 形式的逗号分隔带引号列表。
+#
+# 校验（生成后必做，替换后的成品文件）：
+#   mihomo -t -f ./warp.yaml
+#
+# 自检（替换是否漏做；注释行里出现占位符名属正常，故先剔除注释行）：
+#   grep -vE '^[[:space:]]*#' ./warp.yaml | grep -nE '__[A-Z_]+__'   # 必须无输出
+#
+# 兼容性：mihomo 内核 >= v1.18（含 Meta 分支）；已按 Clash Verge Rev / FlClash /
+#   OpenClash 的通用字段写，未使用任何只有单一客户端才认的私有字段。
+#
+# 注意：本文件单独运行会因 proxies 为空（仍是占位符字符串）而报错，属预期行为。
+# ============================================================================
+
+# ---------------------------------------------------------------------------
+# 1. 运行入口（客户端全局行为，通常不需要改）
+# ---------------------------------------------------------------------------
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: false
+# 降低延迟测量误差：统一用同一次握手结果，避免 urltest 抖动
+unified-delay: true
+tcp-concurrent: true
+find-process-mode: strict
+# TLS 指纹：全局字段 global-client-fingerprint 已被官方弃用，
+# 需要指纹伪装请在节点内用 client-fingerprint 设置（本模板不注入）
+# 仅监听本机，避免把控制端口暴露到局域网
+external-controller: 127.0.0.1:9090
+# 需要远程管理面板时取消下一行注释，并换成自己的强随机口令
+# secret: "CHANGE_ME_TO_A_LONG_RANDOM_SECRET"
+
+profile:
+  # 记住每个分组上一次手选的节点
+  store-selected: true
+  # 记住 fake-ip 映射，减少重启后 DNS 抖动
+  store-fake-ip: true
+
+# ---------------------------------------------------------------------------
+# 2. geodata（GEOIP 规则与 geosite: 策略依赖，必须有）
+# ---------------------------------------------------------------------------
+geox-url:
+  geoip: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
+  geosite: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
+  mmdb: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"
+geo-auto-update: true
+geo-update-interval: 24
+
+# ---------------------------------------------------------------------------
+# 3. DNS（fake-ip + 国内 DoH 解析，避免解析出污染结果）
+# ---------------------------------------------------------------------------
+dns:
+  enable: true
+  ipv6: false
+  # 只监听本机；需要给局域网其它设备提供 DNS（如路由器场景）时再改为 0.0.0.0:1053
+  # （TUN 场景由 dns-hijack 在进程内处理，不依赖该端口对外可达）
+  listen: 127.0.0.1:1053
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  # 这些域名不能走 fake-ip：局域网、NTP、STUN、腾讯登录态校验
+  fake-ip-filter:
+    - "+.lan"
+    - "+.local"
+    - "+.localhost"
+    - "localhost.ptlogin2.qq.com"
+    - "+.ntp.org"
+    - "time.*.com"
+    - "+.stun.*"
+  # 引导 DNS 只能是纯 IP，不能填 DoH 域名（鸡生蛋问题）
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  # 业务 DNS：国内 DoH，无代理时也能直连解析
+  nameserver:
+    - https://dns.alidns.com/dns-query
+    - https://doh.pub/dns-query
+  # 解析代理节点域名时用国内 DNS，避免节点域名走代理造成死锁
+  proxy-server-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  # 按域名分流到指定 DNS 的示例（默认不启用：海外 DoH 在无代理时不可达）
+  # 启用前请确认对应 DoH 在本机网络下可直连，或改为已可用的国内 DoH。
+  # nameserver-policy:
+  #   "geosite:cn,private": ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"]
+  #   "+.google.com": ["https://dns.google/dns-query"]
+
+# ---------------------------------------------------------------------------
+# 4. TUN（默认关闭；客户端需要全局接管流量时改为 true）
+# ---------------------------------------------------------------------------
+tun:
+  enable: false
+  stack: mixed
+  # 网卡名：不填由内核按平台自动取名（macOS 只接受 utun* 前缀，指定别的名字会启动失败）
+  # device: mihomo
+  auto-route: true
+  auto-detect-interface: true
+  dns-hijack:
+    - "any:53"
+    - "tcp://any:53"
+  # 需要强制接管（含系统级应用）时取消注释
+  # strict-route: true
+
+# ---------------------------------------------------------------------------
+# 5. sniffer（从 TLS/HTTP 握手还原真实域名，提升规则命中率）
+# ---------------------------------------------------------------------------
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: false
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+    TLS:
+      ports: [443, 8443]
+    QUIC:
+      ports: [443, 8443]
+  # 这些域名的流量不做嗅探（设备云、苹果推送）
+  skip-domain:
+    - "Mijia Cloud"
+    - "+.push.apple.com"
+
+# ---------------------------------------------------------------------------
+# 6. proxies（占位符：生成时整行替换为节点列表，每项 2 空格缩进 + "- " 开头）
+# ---------------------------------------------------------------------------
+proxies:
+  __PROXIES__
+
+# ---------------------------------------------------------------------------
+# 7. proxy-groups（分组名被 rules 与生成器引用，改名需同步改 rules）
+# ---------------------------------------------------------------------------
+proxy-groups:
+  # 主选择器：默认跟随「自动选择」，也可手选节点或直连
+  - name: 节点选择
+    type: select
+    proxies: [__NODE_NAMES__, 自动选择, DIRECT]
+  # 延迟自动测速：供「节点选择」作为兜底选项
+  - name: 自动选择
+    type: url-test
+    url: "https://www.gstatic.com/generate_204"
+    interval: 300
+    tolerance: 50
+    proxies: [__NODE_NAMES__]
+
+# ---------------------------------------------------------------------------
+# 8. rule-providers（规则集在线拉取 + 本地缓存，无需内置大文件）
+#    镜像切换：把下方 URL 中的
+#      https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/
+#    整体替换为
+#      https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/
+#    即从 jsDelivr 换回 GitHub 直连（两条链路均已实测可用）。
+#    关于 proxy: DIRECT —— 规则集默认走「规则匹配」下载，会命中 MATCH 落到「节点选择」；
+#    节点全不可用时规则集永远拉不下来（ruleCount 恒为 0），分流形同失效。
+#    jsDelivr 国内可直连，故显式 proxy: DIRECT：没有可用节点也能拉到规则集。
+#    若把 URL 换成 raw.githubusercontent 且本机直连不通，再把 proxy: DIRECT 改为 proxy: 节点选择。
+# ---------------------------------------------------------------------------
+rule-providers:
+  # 内网 / RFC1918 网段（CIDR 列表，避免局域网流量被 MATCH 丢进代理）
+  lan-ip:
+    type: http
+    behavior: ipcidr
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/lan-ip.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/private.yaml"
+  private:
+    type: http
+    behavior: domain
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/private.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/private.yaml"
+  ads:
+    type: http
+    behavior: domain
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/ads.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ads-all.yaml"
+  cn-domain:
+    type: http
+    behavior: domain
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/cn-domain.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.yaml"
+  cn-ip:
+    type: http
+    behavior: ipcidr
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/cn-ip.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/cn.yaml"
+  proxy-domain:
+    type: http
+    behavior: domain
+    format: yaml
+    interval: 86400
+    proxy: DIRECT
+    path: ./ruleset/proxy-domain.yaml
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/geolocation-!cn.yaml"
+
+# ---------------------------------------------------------------------------
+# 9. rules（自上而下首次命中即生效，顺序不可变）
+#    RULE-SET 里的 name 必须与上方 rule-providers 的 key 逐字一致；
+#    target 必须是已存在的分组名，或内置策略 DIRECT / REJECT。
+# ---------------------------------------------------------------------------
+rules:
+  # 内网 / RFC1918 网段直连，必须在最前
+  - RULE-SET,lan-ip,DIRECT,no-resolve
+  # 局域网 / 私有域名直连
+  - RULE-SET,private,DIRECT
+  # 广告拦截
+  - RULE-SET,ads,REJECT
+  # 国内域名直连
+  - RULE-SET,cn-domain,DIRECT
+  # 国内 IP 直连（no-resolve：不触发额外 DNS 解析）
+  - RULE-SET,cn-ip,DIRECT,no-resolve
+  # 境外域名走代理
+  - RULE-SET,proxy-domain,节点选择
+  # geodata 兜底：国内 IP 仍直连
+  - GEOIP,CN,DIRECT
+  # 其余全部走代理
+  - MATCH,节点选择
+
+`;
 
 const withMask = (addr, mask) => (!addr ? "" : addr.includes("/") ? addr : addr + mask);
 
@@ -1772,32 +2020,37 @@ function 生成proxies(wg, masque) {
     return [GetAmneziaWG(wg), GetMASQUEH3(masque), GetMASQUEH2(masque)].join("");
 }
 
+/**
+ * 按 MIHOMO_TEMPLATE 头部注释的占位符约定，把模板 + 节点数据渲染成最终订阅。
+ * 按行处理并跳过注释行：模板头注释里写着占位符名本身，全局 replaceAll 会污染注释。
+ * @param {string} template  MIHOMO_TEMPLATE 原文
+ * @param {{proxies: string, nodeNames: string[]}} data
+ *        proxies: 节点块文本，首字符为 "\n"（"\\n  - name: ..."）
+ * @returns {string} 可被 mihomo 直接加载的完整 YAML
+ */
+function renderMihomoConfig(template, { proxies, nodeNames }) {
+    if (!proxies || !proxies.trim()) throw new Error("proxies block is empty");
+    // JSON.stringify 天然带双引号并转义特殊字符；节点名目前是 CFG.name + 固定后缀的编译期常量
+    const names = nodeNames.map((n) => JSON.stringify(n)).join(", ");
+    const out = template
+        .split("\n")
+        .map((line) => {
+            if (/^\s*#/.test(line)) return line;
+            if (line.trim() === "__PROXIES__") return proxies.trimEnd().replace(/^\n/, "");
+            return line.split("__NODE_NAMES__").join(names);
+        })
+        .join("\n");
+    const dataLines = out
+        .split("\n")
+        .filter((l) => !/^\s*#/.test(l))
+        .join("\n");
+    if (/__[A-Z_]+__/.test(dataLines)) throw new Error("subscription template not fully rendered");
+    return out;
+}
+
 function 生成完整配置(wg, masque) {
-    const names = [`${CFG.name}[AmneziaWG]`, `${CFG.name}[MASQUE_H3_UDP]`, `${CFG.name}[MASQUE_H2_TCP]`];
-    const list = names.map((n) => `"${n}"`);
-    return `# generated by warp-sub
-# updated: ${new Date().toISOString()}
-mixed-port: 7890
-allow-lan: false
-mode: rule
-log-level: info
-ipv6: ${CFG.enableIpv6}
-
-proxies:${生成proxies(wg, masque)}
-proxy-groups:
-  - name: WARP
-    type: select
-    proxies: [${list.join(", ")}, DIRECT]
-  - name: auto
-    type: url-test
-    url: "http://www.gstatic.com/generate_204"
-    interval: 300
-    tolerance: 50
-    proxies: [${list.join(", ")}]
-
-rules:
-  - MATCH,WARP
-`;
+    const nodeNames = [`${CFG.name}[AmneziaWG]`, `${CFG.name}[MASQUE_H3_UDP]`, `${CFG.name}[MASQUE_H2_TCP]`];
+    return renderMihomoConfig(MIHOMO_TEMPLATE, { proxies: 生成proxies(wg, masque), nodeNames });
 }
 
 /* ============================================================================
@@ -2141,4 +2394,4 @@ export default {
 };
 
 // 供本机自检脚本复用（不参与线上路由）
-export { md5, parseProxyAddress, 生成完整配置, checkOne, safeEqual };
+export { md5, parseProxyAddress, 生成完整配置, renderMihomoConfig, checkOne, safeEqual };

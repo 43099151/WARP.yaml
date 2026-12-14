@@ -250,6 +250,8 @@ cache-control: no-store
 profile-update-interval: 24
 ```
 
+- 订阅正文由 `_worker.js` 内嵌的 `MIHOMO_TEMPLATE` 模板渲染（直接编辑该常量里的 YAML 即可；占位符 `__PROXIES__` / `__NODE_NAMES__` 由 `renderMihomoConfig()` 替换），分组为 `节点选择` / `自动选择`。
+
 ### 5.6 `/admin/*` 静态反代
 
 - 源：`${ADMIN_RAW_BASE}/${file}`；`/admin/` 之后的相对路径为空时取 `index.html`；含 `..` → 403。
