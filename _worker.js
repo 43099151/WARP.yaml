@@ -1845,14 +1845,14 @@ const MIHOMO_TEMPLATE = `
 #   节点名格式：<CFG.name>[协议]-序号 端点
 #   例：Warp[AmneziaWG]-1 162.159.192.1:2408 / Warp[MASQUE_H3]-1 162.159.198.1:443
 #   协议固定三种：AmneziaWG、MASQUE_H2、MASQUE_H3（改标签见 PROTOCOL_* 常量）
-#   分组只有 3 个，且都覆盖全部节点：节点选择（select：全部节点 + 自动选择 + 负载均衡 + DIRECT）、
-#   自动选择（url-test）、负载均衡（load-balance / round-robin）。
+#   分组共 3 个，且都覆盖全部节点：节点选择（select：自动选择 + 故障转移 + 全部节点 + DIRECT）、
+#   自动选择（url-test）、故障转移（fallback：全部节点，按顺序用第一个可用节点，失效自动换下一个）。
 #   节点名含 [] 与空格，流式列表里必须保持双引号（生成器已用 JSON.stringify 输出）。
 #
 # 占位符（只有这两个，名字固定，请勿新增第三个；按行替换，注释行不参与替换）：
 #   __PROXIES__     位于 proxies: 之下，独占一行（保留 2 空格缩进）。
 #                   生成时被替换为节点列表项，每项以 "- " 开头、整体缩进 2 空格。
-#   __NODE_NAMES__  位于 proxy-groups 各分组的 proxies: 流式列表内（三个分组各出现一次）。
+#   __NODE_NAMES__  位于 proxy-groups 各分组的 proxies: 流式列表内（节点选择 / 自动选择 / 故障转移，共 3 次）。
 #                   生成时被替换为 "节点A", "节点B" 形式的逗号分隔带引号列表。
 #
 # 校验（生成后必做，替换后的成品文件）：
@@ -1903,7 +1903,7 @@ geo-auto-update: true
 geo-update-interval: 24
 
 # ---------------------------------------------------------------------------
-# 3. DNS（fake-ip + 国内 DoH 解析，避免解析出污染结果）
+# 3. DNS（fake-ip + 国内 DoH 解析，并按 geosite 分流国内外域名）
 # ---------------------------------------------------------------------------
 dns:
   enable: true
@@ -1934,11 +1934,14 @@ dns:
   proxy-server-nameserver:
     - 223.5.5.5
     - 119.29.29.29
-  # 按域名分流到指定 DNS 的示例（默认不启用：海外 DoH 在无代理时不可达）
-  # 启用前请确认对应 DoH 在本机网络下可直连，或改为已可用的国内 DoH。
-  # nameserver-policy:
-  #   "geosite:cn,private": ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"]
-  #   "+.google.com": ["https://dns.google/dns-query"]
+  # 按 geosite 分流：国内域名用国内 DoH，海外域名用海外 DoH（避免解析被污染）
+  nameserver-policy:
+    "geosite:cn":
+      - https://dns.alidns.com/dns-query
+      - https://doh.pub/dns-query
+    "geosite:geolocation-!cn":
+      - https://cloudflare-dns.com/dns-query
+      - https://dns.google/dns-query
 
 # ---------------------------------------------------------------------------
 # 4. TUN（默认关闭；客户端需要全局接管流量时改为 true）
@@ -1984,11 +1987,11 @@ proxies:
 
 # ---------------------------------------------------------------------------
 # 7. proxy-groups（分组名被 rules 与生成器引用，改名需同步改 rules）
-#    只有 3 个分组，且都覆盖全部节点（节点名自带协议 / 序号 / 端点，便于手选与排障）：
-#    节点选择（手选，含自动选择 / 负载均衡 / DIRECT）→ 自动选择（测速）/ 负载均衡（轮询分摊）
+#    共 3 个分组，且都覆盖全部节点（节点名自带协议 / 序号 / 端点，便于手选与排障）：
+#    节点选择（手选，含自动选择 / 故障转移 / DIRECT）→ 自动选择（测速）/ 故障转移（顺序优先，失效换下一个）
 # ---------------------------------------------------------------------------
 proxy-groups:
-  # 主选择器：默认跟随「自动选择」，也可手选具体节点、切到负载均衡或直连
+  # 主选择器：默认跟随「自动选择」，也可手选具体节点、切到故障转移或直连
   - name: 节点选择
     type: select
     proxies: [自动选择, __NODE_NAMES__, DIRECT]

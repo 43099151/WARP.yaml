@@ -19,13 +19,13 @@
 | `Warp[MASQUE_H2]-1 162.159.198.1:443` … `-28 162.159.199.2:8095` | `masque` | MASQUE over HTTP/2（TCP），缺省端口 443 |
 | `Warp[MASQUE_H3]-1 162.159.198.1:443` … `-28 162.159.199.2:8095` | `masque` | MASQUE over HTTP/3（QUIC），缺省端口 443 |
 
-策略组只有 3 个，且都覆盖全部 64 个节点：
+策略组共 3 个，且都覆盖全部 64 个节点：
 
 | 分组 | 类型 | 内容 |
 |---|---|---|
-| `节点选择` | `select` | `自动选择` + `负载均衡` + 全部 64 个节点 + `DIRECT`（共 67 项） |
-| `自动选择` | `url-test` | 全部 64 个节点（`interval: 300`、`tolerance: 50`） |
-| `负载均衡` | `load-balance` | 全部 64 个节点（`strategy: round-robin`、`interval: 300`） |
+| `节点选择` | `select` | `自动选择` + `故障转移` + 全部 64 个节点 + `DIRECT`（共 67 项） |
+| `自动选择` | `url-test` | 全部 64 个节点（`interval: 150`、`tolerance: 50`、`url: https://www.gstatic.com/generate_204`） |
+| `故障转移` | `fallback` | 全部 64 个节点（按列表顺序用第一个可用节点，不可用时自动落到下一个；`interval: 300`、`url: https://www.gstatic.com/generate_204`） |
 
 ---
 
@@ -271,8 +271,8 @@ profile-update-interval: 24
   `__PROXIES__` / `__NODE_NAMES__` 由 `renderMihomoConfig()` 按行替换，注释行不参与替换）。节点端点来自
   `CFG.endpoints`（按协议配置 `ips` / `ports`，生成时 IP 外层、端口内层交叉展开，默认 64 节点：
   AmneziaWG 2×4=8、MASQUE_H2 与 MASQUE_H3 各 4×7=28），缺省端口 AmneziaWG `2408` / MASQUE `443`（配置缺失或
-  非法时回退缺省 IP / 端口）。分组为 `节点选择`（select：`自动选择` + `负载均衡` + 全部节点 + `DIRECT`）、
-  `自动选择`（url-test）、`负载均衡`（load-balance / round-robin），rules 的代理目标指向 `节点选择`。
+  非法时回退缺省 IP / 端口）。分组为 `节点选择`（select：`自动选择` + `故障转移` + 全部节点 + `DIRECT`）、
+  `自动选择`（url-test）、`故障转移`（fallback：全部节点按顺序优先，失效自动换下一个），rules 的代理目标指向 `节点选择`。
 
 ### 5.6 `/admin/*` 静态反代
 
