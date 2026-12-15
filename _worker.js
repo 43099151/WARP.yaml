@@ -1698,6 +1698,80 @@ async function handleReg(env, request) {
     return json(body);
 }
 
+function 随机SNI域名() {
+    const 域名列表 = [
+        // 主站与分享（4）
+        "www.temu.com", "m.temu.com", "app.temu.com", "share.temu.com",
+        // 区域站点（27）
+        "us.temu.com", "us-ds.temu.com", "uk.temu.com", "eu.temu.com",
+        "de.temu.com", "fr.temu.com", "it.temu.com", "es.temu.com",
+        "nl.temu.com", "pl.temu.com", "pt.temu.com", "se.temu.com",
+        "at.temu.com", "ch.temu.com", "be.temu.com",
+        "ca.temu.com", "mx.temu.com", "br.temu.com",
+        "au.temu.com", "nz.temu.com", "jp.temu.com", "kr.temu.com",
+        "sg.temu.com", "za.temu.com", "qa.temu.com",
+        "global.temu.com", "locale.temu.com",
+        // 流量网关（23，统一 403）
+        "gslb.temu.com", "gw-gslb-us.temu.com",
+        "gw-us.temu.com", "gw-eu.temu.com", "gw-euo.temu.com", "gw-usg.temu.com",
+        "gw-default-us.temu.com", "gw-b-us.temu.com", "us-gw-b.temu.com",
+        "gw-c-us.temu.com", "gw-c-us-ds.temu.com", "gw-c-us-isp.temu.com",
+        "gw-c-eu.temu.com", "gw-c-eu-ds.temu.com", "gw-c-eu-isp.temu.com", "gw-c-euo.temu.com",
+        "gw-c-jp.temu.com", "gw-c-sg.temu.com", "gw-c-br.temu.com", "gw-c-qa.temu.com",
+        "gw-cp-us-isp.temu.com",
+        "gw-cfile-us.temu.com", "gw-cfile-eu.temu.com",
+        // API 接口（6，403 需鉴权）
+        "api.temu.com", "api-us.temu.com", "api-usg.temu.com",
+        "api-eu.temu.com", "api-euo.temu.com", "openapi.temu.com",
+        // 商家与联盟（9）
+        "seller.temu.com", "seller-eu.temu.com",
+        "agentseller.temu.com", "agentseller-us.temu.com", "agentseller-eu.temu.com",
+        "agentpartner.temu.com", "supplier.temu.com",
+        "partner.temu.com", "influencer-program.temu.com",
+        // 广告与埋点（13，多为 204）
+        "ads.temu.com", "us.ads.temu.com",
+        "adtk-us.temu.com", "adtk-eu.temu.com",
+        "matk-us-ds.temu.com", "matk-br-ds.temu.com", "us.matk.temu.com", "ca.matk.temu.com", "br.matk.temu.com",
+        "pftk-us.temu.com", "pftk-eu.temu.com", "us.pftk.temu.com", "eu.pftk.temu.com",
+        "thtk-us.temu.com", "thtk-eu.temu.com", "thtk-br.temu.com", "us.thtk.temu.com", "eu.thtk.temu.com", "br.thtk.temu.com",
+        "gtm.temu.com", "gtm-us.temu.com", "dbm.temu.com",
+        // 邮件系统（10）
+        "mxmail.temu.com", "mxmail-us.temu.com", "mxmail-usg.temu.com",
+        "mxmail-eu.temu.com", "mxmail-in.temu.com",
+        "mxmail-market.temu.com", "mxmail-market-us.temu.com", "mxmail-market-or.temu.com",
+        "mail-252-217.temu.com", "mail-78-163.temu.com",
+        // 邮件投递 MTA（4，SendGrid 随机主机名）
+        "o1.ptr1163.order.temu.com", "o1.ptr4103.order.temu.com",
+        "o2.ptr1101.order.temu.com", "o5.ptr9479.order.temu.com",
+        // 文件 / 证书 / 订单（1）
+        "logistics.temu.com",
+        "pos-u.file.temu.com", "pos-eu.file.temu.com",
+        // 内部与运维（6）
+        "doh.temu.com", "docs.temu.com", "careers.temu.com",
+        "jobs.temu.com", "research.temu.com", "tax-da.temu.com",
+        // Cloudflare 前端（1，当前 530）
+        "www-cf.temu.com",
+        // ── 以下 35 条当前 NXDOMAIN，仅存于证书日志，需要时取消注释 ──
+        // "customer.temu.com", "file.temu.com", "order.temu.com",
+        // "orders.temu.com", "user.temu.com",
+        // "matk.temu.com", "pftk.temu.com", "thtk.temu.com",
+        // "apissl.payssl.temu.com", "devssl.payssl.temu.com", "devsign.payssl.temu.com",
+        // "finssl.payssl.temu.com", "finsign.payssl.temu.com",
+        // "financessl.payssl.temu.com", "financesign.payssl.temu.com",
+        // "prodssl.payssl.temu.com", "prodsign.payssl.temu.com",
+        // "product.payssl.temu.com", "productsign.payssl.temu.com",
+        // "testssl.payssl.temu.com", "testsign.payssl.temu.com",
+        // "www.mxmail.temu.com", "www.mxmail-us.temu.com", "www.mxmail-usg.temu.com",
+        // "www.mxmail-eu.temu.com", "www.mxmail-in.temu.com",
+        // "www.mxmail-market.temu.com", "www.mxmail-market-us.temu.com",
+        // "www.mxmail-market-or.temu.com",
+        // "www.doh.temu.com", "www.gtm.temu.com", "www.gtm-us.temu.com",
+        // "www.research.temu.com", "www.tax-da.temu.com", "2fwww.temu.com"
+    ];
+
+    return 域名列表[Math.floor(Math.random() * 域名列表.length)];
+}
+
 /* ============================================================================
  * 11. mihomo 订阅配置：模板内嵌 + 行级渲染（节点参数沿用 demo/注册warp.js 的已验证取值）
  * ========================================================================== */
@@ -1711,28 +1785,81 @@ const CFG = {
     masquePort: 443,
     enableIpv6: false,
     伪装包: "0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737",
+    // 端点配置：**按协议区分 IP 与端口，生成时交叉展开（笛卡尔积：IP 外层、端口内层）**。
+    // 即 每个 IP × 每个端口 = 一个节点，序号按协议各自从 1 递增：
+    //   AmneziaWG: 2 IP × 4 端口 = 8 个
+    //   MASQUE   : 4 IP × 7 端口 = 28 个（MASQUE_H2 与 MASQUE_H3 共用这份配置，各 28 个 = 56 个）
+    //   合计 64 个节点。
+    // 写法：ips 是 IP 字符串数组，ports 是端口数组（数字或字符串均可）；端口一律由 ports 决定
+    // （ips 里误写成 "ip:端口" 时只取 ip 部分）。缺配置 / 缺 ips 回退该协议缺省 IP，缺 ports
+    // 回退缺省端口（AmneziaWG 2408、MASQUE 443）；非法端口同样回退。改这里即可换 IP / 端口。
+    endpoints: {
+        AmneziaWG: {
+            ips: ["engage.cloudflareclient.com", "162.159.192." + (Math.floor(Math.random() * 252) + 2)],
+            ports: [2408, 500, 1701, 4500],
+        },
+        MASQUE: {
+            ips: ["162.159.198.1", "162.159.198.2", "162.159.199.1", "162.159.199.2"],
+            ports: [443, 500, 1701, 4500, 4443, 8443, 8095],
+        },
+    },
 };
 
-// mihomo 订阅模板：直接编辑下方 YAML 即可（__PROXIES__ / __NODE_NAMES__ 由 renderMihomoConfig 替换）。
+/* ---- 协议标签与端点缺省值（只在这一处定义，改这里即可全局换名 / 换缺省端口） ---- */
+
+/** AmneziaWG 协议标签（节点名后缀 + 策略组名）。 */
+const PROTOCOL_AWG = "AmneziaWG";
+/** MASQUE over HTTP/2 协议标签。 */
+const PROTOCOL_H2 = "MASQUE_H2";
+/** MASQUE over HTTP/3 协议标签。 */
+const PROTOCOL_H3 = "MASQUE_H3";
+/** 协议固定顺序：决定节点块顺序与节点名顺序。 */
+const PROTOCOL_ORDER = [PROTOCOL_AWG, PROTOCOL_H2, PROTOCOL_H3];
+/** 端口合法区间（含两端）。 */
+const PORT_MIN = 1;
+const PORT_MAX = 65535;
+/** AmneziaWG 缺省端口（端点未显式写端口时使用）。 */
+const AWG_DEFAULT_PORT = 2408;
+/** MASQUE 缺省端口（CFG.masquePort 缺失/非法时的兜底）。 */
+const MASQUE_DEFAULT_PORT = 443;
+/** AmneziaWG 缺省端点 IP（端点参数为空时沿用原硬编码值）。 */
+const AWG_DEFAULT_IP = "162.159.192.1";
+/** MASQUE 缺省端点 IP（设备记录没有 serverV4 时使用）。 */
+const MASQUE_DEFAULT_IP = "162.159.198.2";
+/** CFG.endpoints 里 MASQUE_H2 / MASQUE_H3 共用的配置键（也可为某协议单独写同名键覆盖）。 */
+const MASQUE_ENDPOINT_KEY = "MASQUE";
+
+// mihomo 订阅模板：直接编辑下方 YAML 即可
+//（__PROXIES__ / __NODE_NAMES__ 由 renderMihomoConfig 按行替换，注释行不参与替换）。
 const MIHOMO_TEMPLATE = `
 # ============================================================================
 # mihomo 基础订阅模板（Warp.yaml 项目内置）
 # ----------------------------------------------------------------------------
 # 用途：
 #   本文件是「模板」，不是可直接使用的成品配置。生成器（_worker.js）读取本文件，
-#   完成两次占位符替换后输出最终订阅 YAML。分区顺序 = 最终输出字段顺序，请勿随意重排。
+#   完成占位符替换后输出最终订阅 YAML。分区顺序 = 最终输出字段顺序，请勿随意重排。
 #
-# 占位符（只有这两个，名字固定，请勿新增第三个）：
+# 节点与分组约定（端点来自 _worker.js 的 CFG.endpoints，改端点只改那里）：
+#   端点按协议区分 IP 与端口并交叉展开（IP 外层、端口内层），序号按协议各自从 1 递增
+#   默认 64 个节点：AmneziaWG 2 IP×4 端口 = 8；MASQUE_H2 / MASQUE_H3 各 4 IP×7 端口 = 28（共 56）
+#   节点名格式：<CFG.name>[协议]-序号 端点
+#   例：Warp[AmneziaWG]-1 162.159.192.1:2408 / Warp[MASQUE_H3]-1 162.159.198.1:443
+#   协议固定三种：AmneziaWG、MASQUE_H2、MASQUE_H3（改标签见 PROTOCOL_* 常量）
+#   分组只有 3 个，且都覆盖全部节点：节点选择（select：全部节点 + 自动选择 + 负载均衡 + DIRECT）、
+#   自动选择（url-test）、负载均衡（load-balance / round-robin）。
+#   节点名含 [] 与空格，流式列表里必须保持双引号（生成器已用 JSON.stringify 输出）。
+#
+# 占位符（只有这两个，名字固定，请勿新增第三个；按行替换，注释行不参与替换）：
 #   __PROXIES__     位于 proxies: 之下，独占一行（保留 2 空格缩进）。
 #                   生成时被替换为节点列表项，每项以 "- " 开头、整体缩进 2 空格。
-#   __NODE_NAMES__  位于 proxy-groups 各分组的 proxies: 流式列表内。
+#   __NODE_NAMES__  位于 proxy-groups 各分组的 proxies: 流式列表内（三个分组各出现一次）。
 #                   生成时被替换为 "节点A", "节点B" 形式的逗号分隔带引号列表。
 #
 # 校验（生成后必做，替换后的成品文件）：
 #   mihomo -t -f ./warp.yaml
 #
 # 自检（替换是否漏做；注释行里出现占位符名属正常，故先剔除注释行）：
-#   grep -vE '^[[:space:]]*#' ./warp.yaml | grep -nE '__[A-Z_]+__'   # 必须无输出
+#   grep -vE '^[[:space:]]*#' ./warp.yaml | grep -nE '__[A-Z0-9_]+__'   # 必须无输出
 #
 # 兼容性：mihomo 内核 >= v1.18（含 Meta 分支）；已按 Clash Verge Rev / FlClash /
 #   OpenClash 的通用字段写，未使用任何只有单一客户端才认的私有字段。
@@ -1857,13 +1984,15 @@ proxies:
 
 # ---------------------------------------------------------------------------
 # 7. proxy-groups（分组名被 rules 与生成器引用，改名需同步改 rules）
+#    只有 3 个分组，且都覆盖全部节点（节点名自带协议 / 序号 / 端点，便于手选与排障）：
+#    节点选择（手选，含自动选择 / 负载均衡 / DIRECT）→ 自动选择（测速）/ 负载均衡（轮询分摊）
 # ---------------------------------------------------------------------------
 proxy-groups:
-  # 主选择器：默认跟随「自动选择」，也可手选节点或直连
+  # 主选择器：默认跟随「自动选择」，也可手选具体节点、切到负载均衡或直连
   - name: 节点选择
     type: select
-    proxies: [__NODE_NAMES__, 自动选择, DIRECT]
-  # 延迟自动测速：供「节点选择」作为兜底选项
+    proxies: [自动选择, __NODE_NAMES__, DIRECT]
+  # 延迟自动测速：全部节点里挑当前最快的
   - name: 自动选择
     type: url-test
     url: "https://www.gstatic.com/generate_204"
@@ -1961,18 +2090,177 @@ rules:
 
 const withMask = (addr, mask) => (!addr ? "" : addr.includes("/") ? addr : addr + mask);
 
-function GetAmneziaWG(dev, name = `${CFG.name}[AmneziaWG]`) {
+/**
+ * 端口归一化：只接受 1..65535 的整数（字符串数字亦可），其余一律返回 0。
+ * @param {unknown} value 端口原值（number / string / undefined）
+ * @returns {number} 合法端口，或 0 表示「无效」
+ */
+function normalizePort(value) {
+    if (value === null || value === undefined || value === "") return 0;
+    const text = String(value).trim();
+    if (!/^\d{1,5}$/.test(text)) return 0;
+    const port = Number(text);
+    if (port < PORT_MIN || port > PORT_MAX) return 0;
+    return port;
+}
+
+/**
+ * 解析端点参数，支持 "ip"、"ip:port"、"[ipv6]:port" 与 {ip, port}，并自动 trim。
+ *
+ * 回退规则（稳健性）：
+ *   - 端口缺失 / 非法（非整数、越界、非数字）→ 用 defaultPort
+ *   - ip 缺失 / 非法（空串、含空白）→ ip 用 fallback.ip（显式给过合法端口时保留该端口）
+ *
+ * @param {string|{ip?: string, port?: number|string}|null|undefined} endpoint 端点原值
+ * @param {number} defaultPort 端点没写端口时使用的端口
+ * @param {{ip: string, port: number}} fallback 端点为空/非法时的兜底端点
+ * @returns {{ip: string, port: number}} 解析后的端点
+ */
+function parseEndpoint(endpoint, defaultPort, fallback) {
+    let ip = "";
+    let portRaw;
+
+    if (typeof endpoint === "string") {
+        const text = endpoint.trim();
+        if (text) {
+            const bracketed = /^\[([^\]]+)\](?::([^:]*))?$/.exec(text);
+            if (bracketed) {
+                // [ipv6]:port 形式
+                ip = bracketed[1].trim();
+                portRaw = bracketed[2];
+            } else {
+                const first = text.indexOf(":");
+                const last = text.lastIndexOf(":");
+                if (first === -1) {
+                    ip = text;
+                } else if (first === last) {
+                    // 恰好一个冒号才是 ip:port；首个冒号在 0 位说明缺 ip（如 ":443"），交给兜底
+                    ip = text.slice(0, first).trim();
+                    portRaw = text.slice(first + 1).trim();
+                } else {
+                    // 多个冒号 → 裸 IPv6，不拆端口
+                    ip = text;
+                }
+            }
+        }
+    } else if (endpoint && typeof endpoint === "object") {
+        ip = typeof endpoint.ip === "string" ? endpoint.ip.trim() : "";
+        portRaw = endpoint.port;
+    }
+
+    const port = normalizePort(portRaw) || normalizePort(defaultPort) || fallback.port;
+    if (!ip || /\s/.test(ip)) return { ip: fallback.ip, port };
+    return { ip, port };
+}
+
+/**
+ * 取某协议的缺省端点（端点参数为空或非法时的兜底）。
+ * AmneziaWG 用 162.159.192.1:2408；MASQUE 用 dev.serverV4（缺则 162.159.198.2）:443。
+ * @param {string} protocol 协议标签（PROTOCOL_*）
+ * @param {object|null} masque 设备记录（其 serverV4 参与 MASQUE 兜底）
+ * @returns {{ip: string, port: number}}
+ */
+function defaultEndpoint(protocol, masque) {
+    if (protocol === PROTOCOL_AWG) return { ip: AWG_DEFAULT_IP, port: AWG_DEFAULT_PORT };
+    return {
+        ip: (masque && masque.serverV4) || MASQUE_DEFAULT_IP,
+        port: normalizePort(CFG.masquePort) || MASQUE_DEFAULT_PORT,
+    };
+}
+
+/**
+ * 取某协议的端点配置块（CFG.endpoints 里的 {ips, ports}）。
+ * 查找顺序：先按协议名取（如 MASQUE_H2 可单独覆盖），MASQUE 系列再落到共用的 MASQUE 键。
+ * @param {string} protocol 协议标签（PROTOCOL_*）
+ * @returns {{ips?: unknown[], ports?: unknown[]}|null} 端点配置块，缺失时 null
+ */
+function endpointConfig(protocol) {
+    const all = CFG.endpoints && typeof CFG.endpoints === "object" && !Array.isArray(CFG.endpoints)
+        ? CFG.endpoints
+        : {};
+    const own = all[protocol];
+    if (own && typeof own === "object") return own;
+    if (protocol === PROTOCOL_AWG) return null;
+    const shared = all[MASQUE_ENDPOINT_KEY];
+    return shared && typeof shared === "object" ? shared : null;
+}
+
+/**
+ * 把某协议的端点配置交叉展开成节点端点列表（**IP 外层、端口内层**的笛卡尔积）。
+ *
+ * 稳健性：配置缺失 / ips 为空 → 回退该协议缺省 IP；ports 为空 → 回退该协议缺省端口；
+ * 每个组合都过一遍 parseEndpoint，非法 ip / 端口按协议缺省值回退。
+ * 因此无论配置怎么缺，都会至少返回 1 个端点（该协议的缺省单端点）。
+ *
+ * @param {string} protocol 协议标签（PROTOCOL_*）
+ * @param {object|null} masque 设备记录（其 serverV4 参与 MASQUE 缺省 IP）
+ * @returns {Array<{ip: string, port: number}>} 展开后的端点列表，长度 ≥ 1
+ */
+function expandEndpoints(protocol, masque) {
+    const fallback = defaultEndpoint(protocol, masque);
+    const config = endpointConfig(protocol);
+    const rawIps = config && Array.isArray(config.ips) ? config.ips : [];
+    const rawPorts = config && Array.isArray(config.ports) ? config.ports : [];
+    const ips = rawIps.length ? rawIps : [fallback.ip];
+    const ports = rawPorts.length ? rawPorts : [fallback.port];
+
+    const endpoints = [];
+    for (const ip of ips) {
+        // ip 条目本身也过一遍 parseEndpoint：误写成 "ip:端口" 时只取 ip 部分，端口一律以 ports 为准
+        const ipOnly = parseEndpoint(ip, fallback.port, fallback).ip;
+        for (const port of ports) {
+            endpoints.push(parseEndpoint({ ip: ipOnly, port }, fallback.port, fallback));
+        }
+    }
+    return endpoints;
+}
+
+/**
+ * 分配唯一节点名：与已用名冲突时追加 -2 / -3 …（Clash/mihomo 不允许重名节点，
+ * 重名会导致整份配置加载失败）。
+ * @param {Set<string>} used 已用名集合（原地更新）
+ * @param {string} base 基础名
+ * @returns {string} 唯一节点名
+ */
+function uniqueNodeName(used, base) {
+    if (!used.has(base)) {
+        used.add(base);
+        return base;
+    }
+    for (let i = 2; i <= 99; i += 1) {
+        const candidate = `${base}-${i}`;
+        if (!used.has(candidate)) {
+            used.add(candidate);
+            return candidate;
+        }
+    }
+    throw new Error(`节点名冲突过多，无法为 ${base} 分配唯一名称`);
+}
+
+/**
+ * 生成一个 AmneziaWG（wireguard + amnezia-wg-option）节点。
+ *
+ * @param {object} dev AmneziaWG 设备记录（KV warp:wg:v1，含 privateKey）
+ * @param {string|{ip?: string, port?: number|string}|null} [endpoint]
+ *        连接端点：字符串 "ip" 或 "ip:port"，或对象 {ip, port}。
+ *        省略/为空时回退 162.159.192.1；端口缺失/非法时回退 2408。
+ * @param {string} [name] 节点名；省略时用 Warp[AmneziaWG]（保持原默认行为）
+ * @returns {string} YAML 列表项文本（首字符为 "\n"）
+ */
+function GetAmneziaWG(dev, endpoint, name = `${CFG.name}[${PROTOCOL_AWG}]`) {
     assertWgPrivateKey(dev.privateKey);
+    const fallback = defaultEndpoint(PROTOCOL_AWG, undefined);
+    const target = parseEndpoint(endpoint, fallback.port, fallback);
     const v6 = CFG.enableIpv6 && dev.addressV6 ? `\n    ipv6: ${withMask(dev.addressV6, "/128")}` : "";
     const allowed = v6 ? "['0.0.0.0/0', '::/0']" : "['0.0.0.0/0']";
     return `
-  - name: "${name}"
+  - name: ${JSON.stringify(String(name))}
     type: wireguard
     private-key: "${dev.privateKey}"${v6}
     ip: 172.16.0.2
     peers:
-      - server: 162.159.192.1
-        port: 2408
+      - server: ${target.ip}
+        port: ${target.port}
         public-key: "${dev.serverPublicKey || WG_SERVER_PUBLIC_KEY}"
         allowed-ips: ${allowed}
         persistent-keepalive: 25
@@ -1984,17 +2272,30 @@ function GetAmneziaWG(dev, name = `${CFG.name}[AmneziaWG]`) {
 `;
 }
 
-function masqueNode(dev, name, network) {
+/**
+ * 生成一个 MASQUE 节点（network 决定 quic → H3 / h2 → H2）。
+ *
+ * @param {object} dev MASQUE 设备记录（KV warp:masque:v1，含 publicKey）
+ * @param {string|{ip?: string, port?: number|string}|null} [endpoint]
+ *        连接端点："ip" / "ip:port" / {ip, port}；省略时用 dev.serverV4 || 162.159.198.2，
+ *        端口缺失/非法时回退 CFG.masquePort || 443（不再取 dev.ports[0]）。
+ * @param {string} name 节点名
+ * @param {"quic"|"h2"} network 传输网络
+ * @returns {string} YAML 列表项文本（首字符为 "\n"）
+ */
+function masqueNode(dev, endpoint, name, network) {
     if (!dev || !dev.publicKey) throw new Error("MASQUE 设备缺少边缘公钥，无法 pinning");
-    const port = CFG.masquePort || (dev.ports && dev.ports[0]) || 443;
+    const protocol = network === "h2" ? PROTOCOL_H2 : PROTOCOL_H3;
+    const fallback = defaultEndpoint(protocol, dev);
+    const target = parseEndpoint(endpoint, fallback.port, fallback);
     const v6 = CFG.enableIpv6 && dev.addressV6 ? `\n    ipv6: ${withMask(dev.addressV6, "/128")}` : "";
     return `
-  - name: "${name}"
+  - name: ${JSON.stringify(String(name))}
     type: masque
-    server: ${dev.serverV4 || "162.159.198.2"}
-    port: ${port}${network === "h2" ? "\n    network: h2" : "\n    network: quic"}
+    server: ${target.ip}
+    port: ${target.port}${network === "h2" ? "\n    network: h2" : "\n    network: quic"}
     uri: ${EDGE_URI}
-    sni: ${EDGE_SNI}
+    sni: ${随机SNI域名()}
     private-key: "${dev.privateKey}"
     public-key: "${dev.publicKey}"${v6}
     ip: ${withMask(dev.addressV4, "/32")}
@@ -2009,29 +2310,99 @@ function masqueNode(dev, name, network) {
 `;
 }
 
-function GetMASQUEH3(dev, name = `${CFG.name}[MASQUE_H3_UDP]`) {
-    return masqueNode(dev, name, "quic");
-}
-function GetMASQUEH2(dev, name = `${CFG.name}[MASQUE_H2_TCP]`) {
-    return masqueNode(dev, name, "h2");
+/**
+ * 生成一个 MASQUE over HTTP/3（QUIC）节点。
+ * @param {object} dev MASQUE 设备记录
+ * @param {string|{ip?: string, port?: number|string}|null} [endpoint] 连接端点，缺省端口 443
+ * @param {string} [name] 节点名，省略时用 Warp[MASQUE_H3]
+ * @returns {string} YAML 列表项文本
+ */
+function GetMASQUEH3(dev, endpoint, name = `${CFG.name}[${PROTOCOL_H3}]`) {
+    return masqueNode(dev, endpoint, name, "quic");
 }
 
+/**
+ * 生成一个 MASQUE over HTTP/2（TCP）节点。
+ * @param {object} dev MASQUE 设备记录
+ * @param {string|{ip?: string, port?: number|string}|null} [endpoint] 连接端点，缺省端口 443
+ * @param {string} [name] 节点名，省略时用 Warp[MASQUE_H2]
+ * @returns {string} YAML 列表项文本
+ */
+function GetMASQUEH2(dev, endpoint, name = `${CFG.name}[${PROTOCOL_H2}]`) {
+    return masqueNode(dev, endpoint, name, "h2");
+}
+
+/**
+ * 按协议分派到对应的节点生成函数。
+ * @param {string} protocol 协议标签（PROTOCOL_*）
+ * @param {object} wg AmneziaWG 设备记录
+ * @param {object} masque MASQUE 设备记录
+ * @param {{ip: string, port: number}} endpoint 已解析的端点
+ * @param {string} name 节点名
+ * @returns {string} YAML 列表项文本
+ */
+function renderProxy(protocol, wg, masque, endpoint, name) {
+    if (protocol === PROTOCOL_AWG) return GetAmneziaWG(wg, endpoint, name);
+    if (protocol === PROTOCOL_H2) return GetMASQUEH2(masque, endpoint, name);
+    return GetMASQUEH3(masque, endpoint, name);
+}
+
+/**
+ * 生成全部节点（按 CFG.endpoints 交叉展开：IP 外层、端口内层）与平铺的节点名列表。
+ *
+ * 默认配置下：AmneziaWG 2 IP × 4 端口 = 8 个，MASQUE_H2 4 IP × 7 端口 = 28 个，
+ * MASQUE_H3 同为 28 个，合计 64 个节点。
+ * 命名约定：`Warp[协议]-序号 端点`（序号按协议各自从 1 递增，端点写作 "ip:port"），
+ * 例：Warp[AmneziaWG]-1 162.159.192.1:2408 / Warp[MASQUE_H3]-1 162.159.198.1:443。
+ * 节点块顺序与节点名顺序一致：AmneziaWG → MASQUE_H2 → MASQUE_H3。
+ * 全部节点名经 Set 去重（冲突时追加 -2 / -3 …），保证不出现重名节点。
+ *
+ * @param {object} wg AmneziaWG 设备记录（KV warp:wg:v1）
+ * @param {object} masque MASQUE 设备记录（KV warp:masque:v1）
+ * @returns {{proxies: string, nodeNames: string[]}}
+ *          proxies 首字符为 "\n"；nodeNames 顺序与 proxies 中的节点顺序一致。
+ */
 function 生成proxies(wg, masque) {
-    return [GetAmneziaWG(wg), GetMASQUEH3(masque), GetMASQUEH2(masque)].join("");
+    const used = new Set();
+    const nodeNames = [];
+    const blocks = [];
+
+    for (const protocol of PROTOCOL_ORDER) {
+        // 每协议独立展开（序号各自从 1 起）；配置缺失/为空时 expandEndpoints 回退该协议缺省单端点
+        expandEndpoints(protocol, masque).forEach((endpoint, index) => {
+            const baseName = `${CFG.name}[${protocol}]-${index + 1} ${endpoint.ip}:${endpoint.port}`;
+            const name = uniqueNodeName(used, baseName);
+            nodeNames.push(name);
+            blocks.push(renderProxy(protocol, wg, masque, endpoint, name));
+        });
+    }
+    return { proxies: blocks.join(""), nodeNames };
+}
+
+/**
+ * 把节点名列表渲染成流式列表里的带引号节点名（`"A", "B"`）。
+ * JSON.stringify 天然带双引号并转义特殊字符；节点名含 [] 与空格，必须带引号。
+ * @param {string[]} nodeNames 节点名列表
+ * @returns {string} 逗号分隔的带引号节点名；非数组按空列表处理
+ */
+function renderNodeNames(nodeNames) {
+    const names = Array.isArray(nodeNames) ? nodeNames : [];
+    return names.map((n) => JSON.stringify(String(n))).join(", ");
 }
 
 /**
  * 按 MIHOMO_TEMPLATE 头部注释的占位符约定，把模板 + 节点数据渲染成最终订阅。
  * 按行处理并跳过注释行：模板头注释里写着占位符名本身，全局 replaceAll 会污染注释。
- * @param {string} template  MIHOMO_TEMPLATE 原文
+ *
+ * @param {string} template MIHOMO_TEMPLATE 原文
  * @param {{proxies: string, nodeNames: string[]}} data
- *        proxies: 节点块文本，首字符为 "\n"（"\\n  - name: ..."）
+ *        proxies: 节点块文本，首字符为 "\n"（"\n  - name: ..."）；
+ *        nodeNames: 平铺的节点名列表，注入 __NODE_NAMES__
  * @returns {string} 可被 mihomo 直接加载的完整 YAML
  */
 function renderMihomoConfig(template, { proxies, nodeNames }) {
     if (!proxies || !proxies.trim()) throw new Error("proxies block is empty");
-    // JSON.stringify 天然带双引号并转义特殊字符；节点名目前是 CFG.name + 固定后缀的编译期常量
-    const names = nodeNames.map((n) => JSON.stringify(n)).join(", ");
+    const names = renderNodeNames(nodeNames);
     const out = template
         .split("\n")
         .map((line) => {
@@ -2044,13 +2415,20 @@ function renderMihomoConfig(template, { proxies, nodeNames }) {
         .split("\n")
         .filter((l) => !/^\s*#/.test(l))
         .join("\n");
-    if (/__[A-Z_]+__/.test(dataLines)) throw new Error("subscription template not fully rendered");
+    // 字符类含 0-9：万一以后模板里出现带数字的占位符名（如 __NODE_NAMES_MASQUE_H2__）也能拦住
+    if (/__[A-Z0-9_]+__/.test(dataLines)) throw new Error("subscription template not fully rendered");
     return out;
 }
 
+/**
+ * 生成最终订阅 YAML：按 CFG.endpoints 交叉展开（默认 8 + 28 + 28 = 64 个节点）+ 3 个策略组。
+ * @param {object} wg AmneziaWG 设备记录
+ * @param {object} masque MASQUE 设备记录
+ * @returns {string} 可被 mihomo 直接加载的完整 YAML（确定性输出，无时间戳）
+ */
 function 生成完整配置(wg, masque) {
-    const nodeNames = [`${CFG.name}[AmneziaWG]`, `${CFG.name}[MASQUE_H3_UDP]`, `${CFG.name}[MASQUE_H2_TCP]`];
-    return renderMihomoConfig(MIHOMO_TEMPLATE, { proxies: 生成proxies(wg, masque), nodeNames });
+    const { proxies, nodeNames } = 生成proxies(wg, masque);
+    return renderMihomoConfig(MIHOMO_TEMPLATE, { proxies, nodeNames });
 }
 
 /* ============================================================================
@@ -2395,4 +2773,16 @@ export default {
 };
 
 // 供本机自检脚本复用（不参与线上路由）
-export { md5, parseProxyAddress, 生成完整配置, renderMihomoConfig, checkOne, safeEqual };
+export {
+    md5,
+    parseProxyAddress,
+    生成完整配置,
+    renderMihomoConfig,
+    checkOne,
+    safeEqual,
+    // 节点生成与端点解析：供自检脚本直接验证 IP / 端口导入能力
+    GetAmneziaWG,
+    GetMASQUEH3,
+    GetMASQUEH2,
+    parseEndpoint,
+};
