@@ -1795,8 +1795,8 @@ const CFG = {
     // 回退缺省端口（AmneziaWG 2408、MASQUE 443）；非法端口同样回退。改这里即可换 IP / 端口。
     endpoints: {
         AmneziaWG: {
-            ips: ["engage.cloudflareclient.com", "162.159.192." + (Math.floor(Math.random() * 252) + 2)],
-            ports: [2408, 500, 1701, 4500],
+            ips: ["162.159.192." + (Math.floor(Math.random() * 253) + 1), "162.159.195." + (Math.floor(Math.random() * 253) + 1), "188.114.96." + (Math.floor(Math.random() * 253) + 1)],
+            ports: [2408, 500, 1701, 4500, 854, 859, 864, 878, 880, 890, 894, 908],
         },
         MASQUE: {
             ips: ["162.159.198.1", "162.159.198.2", "162.159.199.1", "162.159.199.2"],
@@ -1996,7 +1996,7 @@ proxy-groups:
   - name: 自动选择
     type: url-test
     url: "https://www.gstatic.com/generate_204"
-    interval: 300
+    interval: 150
     tolerance: 50
     proxies: [__NODE_NAMES__]
 
