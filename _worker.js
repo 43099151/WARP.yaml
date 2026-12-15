@@ -1779,7 +1779,6 @@ function 随机SNI域名() {
 // 说明：ipv6 等全局字段由下方 MIHOMO_TEMPLATE 决定；CFG.enableIpv6 只控制节点内的 ipv6: 字段，
 // 打开它时需把模板里的 ipv6: false 同步改成 true。
 const CFG = {
-    name: "Warp",
     mtu: 1280,
     dns: ["1.1.1.1", "8.8.8.8"],
     masquePort: 443,
@@ -1842,12 +1841,12 @@ const MIHOMO_TEMPLATE = `
 # 节点与分组约定（端点来自 _worker.js 的 CFG.endpoints，改端点只改那里）：
 #   端点按协议区分 IP 与端口并交叉展开（IP 外层、端口内层），序号按协议各自从 1 递增
 #   默认 64 个节点：AmneziaWG 2 IP×4 端口 = 8；MASQUE_H2 / MASQUE_H3 各 4 IP×7 端口 = 28（共 56）
-#   节点名格式：<CFG.name>[协议]-序号 端点
-#   例：Warp[AmneziaWG]-1 162.159.192.1:2408 / Warp[MASQUE_H3]-1 162.159.198.1:443
+#   节点名格式：协议-序号（不含端点，端点见各节点 server/port 字段）
+#   例：AmneziaWG-1 / MASQUE_H2-1 / MASQUE_H3-1（同协议内序号各自从 1 递增）
 #   协议固定三种：AmneziaWG、MASQUE_H2、MASQUE_H3（改标签见 PROTOCOL_* 常量）
 #   分组共 3 个，且都覆盖全部节点：节点选择（select：自动选择 + 故障转移 + 全部节点 + DIRECT）、
 #   自动选择（url-test）、故障转移（fallback：全部节点，按顺序用第一个可用节点，失效自动换下一个）。
-#   节点名含 [] 与空格，流式列表里必须保持双引号（生成器已用 JSON.stringify 输出）。
+#   节点名含连字符与下划线（如 MASQUE_H2-1），流式列表里一律保持双引号（生成器已用 JSON.stringify 输出）。
 #
 # 占位符（只有这两个，名字固定，请勿新增第三个；按行替换，注释行不参与替换）：
 #   __PROXIES__     位于 proxies: 之下，独占一行（保留 2 空格缩进）。
@@ -1987,7 +1986,7 @@ proxies:
 
 # ---------------------------------------------------------------------------
 # 7. proxy-groups（分组名被 rules 与生成器引用，改名需同步改 rules）
-#    共 3 个分组，且都覆盖全部节点（节点名自带协议 / 序号 / 端点，便于手选与排障）：
+#    共 3 个分组，且都覆盖全部节点（节点名自带协议 / 序号，便于手选与排障）：
 #    节点选择（手选，含自动选择 / 故障转移 / DIRECT）→ 自动选择（测速）/ 故障转移（顺序优先，失效换下一个）
 # ---------------------------------------------------------------------------
 proxy-groups:
@@ -2247,10 +2246,10 @@ function uniqueNodeName(used, base) {
  * @param {string|{ip?: string, port?: number|string}|null} [endpoint]
  *        连接端点：字符串 "ip" 或 "ip:port"，或对象 {ip, port}。
  *        省略/为空时回退 162.159.192.1；端口缺失/非法时回退 2408。
- * @param {string} [name] 节点名；省略时用 Warp[AmneziaWG]（保持原默认行为）
+ * @param {string} [name] 节点名；省略时用纯协议标签 AmneziaWG
  * @returns {string} YAML 列表项文本（首字符为 "\n"）
  */
-function GetAmneziaWG(dev, endpoint, name = `${CFG.name}[${PROTOCOL_AWG}]`) {
+function GetAmneziaWG(dev, endpoint, name = PROTOCOL_AWG) {
     assertWgPrivateKey(dev.privateKey);
     const fallback = defaultEndpoint(PROTOCOL_AWG, undefined);
     const target = parseEndpoint(endpoint, fallback.port, fallback);
@@ -2317,10 +2316,10 @@ function masqueNode(dev, endpoint, name, network) {
  * 生成一个 MASQUE over HTTP/3（QUIC）节点。
  * @param {object} dev MASQUE 设备记录
  * @param {string|{ip?: string, port?: number|string}|null} [endpoint] 连接端点，缺省端口 443
- * @param {string} [name] 节点名，省略时用 Warp[MASQUE_H3]
+ * @param {string} [name] 节点名，省略时用 MASQUE_H3
  * @returns {string} YAML 列表项文本
  */
-function GetMASQUEH3(dev, endpoint, name = `${CFG.name}[${PROTOCOL_H3}]`) {
+function GetMASQUEH3(dev, endpoint, name = PROTOCOL_H3) {
     return masqueNode(dev, endpoint, name, "quic");
 }
 
@@ -2328,10 +2327,10 @@ function GetMASQUEH3(dev, endpoint, name = `${CFG.name}[${PROTOCOL_H3}]`) {
  * 生成一个 MASQUE over HTTP/2（TCP）节点。
  * @param {object} dev MASQUE 设备记录
  * @param {string|{ip?: string, port?: number|string}|null} [endpoint] 连接端点，缺省端口 443
- * @param {string} [name] 节点名，省略时用 Warp[MASQUE_H2]
+ * @param {string} [name] 节点名，省略时用 MASQUE_H2
  * @returns {string} YAML 列表项文本
  */
-function GetMASQUEH2(dev, endpoint, name = `${CFG.name}[${PROTOCOL_H2}]`) {
+function GetMASQUEH2(dev, endpoint, name = PROTOCOL_H2) {
     return masqueNode(dev, endpoint, name, "h2");
 }
 
@@ -2355,8 +2354,8 @@ function renderProxy(protocol, wg, masque, endpoint, name) {
  *
  * 默认配置下：AmneziaWG 2 IP × 4 端口 = 8 个，MASQUE_H2 4 IP × 7 端口 = 28 个，
  * MASQUE_H3 同为 28 个，合计 64 个节点。
- * 命名约定：`Warp[协议]-序号 端点`（序号按协议各自从 1 递增，端点写作 "ip:port"），
- * 例：Warp[AmneziaWG]-1 162.159.192.1:2408 / Warp[MASQUE_H3]-1 162.159.198.1:443。
+ * 命名约定：`协议-序号`（序号按协议各自从 1 递增，节点名不含端点，端点见各节点 server/port），
+ * 例：AmneziaWG-1 / MASQUE_H2-1 / MASQUE_H3-1。
  * 节点块顺序与节点名顺序一致：AmneziaWG → MASQUE_H2 → MASQUE_H3。
  * 全部节点名经 Set 去重（冲突时追加 -2 / -3 …），保证不出现重名节点。
  *
@@ -2373,7 +2372,7 @@ function 生成proxies(wg, masque) {
     for (const protocol of PROTOCOL_ORDER) {
         // 每协议独立展开（序号各自从 1 起）；配置缺失/为空时 expandEndpoints 回退该协议缺省单端点
         expandEndpoints(protocol, masque).forEach((endpoint, index) => {
-            const baseName = `${CFG.name}[${protocol}]-${index + 1} ${endpoint.ip}:${endpoint.port}`;
+            const baseName = `${protocol}-${index + 1}`;
             const name = uniqueNodeName(used, baseName);
             nodeNames.push(name);
             blocks.push(renderProxy(protocol, wg, masque, endpoint, name));
@@ -2384,7 +2383,7 @@ function 生成proxies(wg, masque) {
 
 /**
  * 把节点名列表渲染成流式列表里的带引号节点名（`"A", "B"`）。
- * JSON.stringify 天然带双引号并转义特殊字符；节点名含 [] 与空格，必须带引号。
+ * JSON.stringify 天然带双引号并转义特殊字符；节点名含连字符与下划线，统一带引号更安全。
  * @param {string[]} nodeNames 节点名列表
  * @returns {string} 逗号分隔的带引号节点名；非数组按空列表处理
  */

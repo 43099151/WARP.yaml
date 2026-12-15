@@ -11,13 +11,13 @@
 | MASQUE_H2 | `162.159.198.1` / `.2` / `162.159.199.1` / `.2` × `443, 500, 1701, 4500, 4443, 8443, 8095` | 4 × 7 | 28 |
 | MASQUE_H3 | 与 MASQUE_H2 共用同一份 MASQUE 配置 | 4 × 7 | 28 |
 
-节点名格式 `<CFG.name>[协议]-序号 端点`，序号按协议各自从 1 递增（全量顺序 AWG 8 → MASQUE_H2 28 → MASQUE_H3 28），端点写作 `ip:port`：
+节点名格式 `协议-序号`：序号按协议各自从 1 递增（全量顺序 AWG 8 → MASQUE_H2 28 → MASQUE_H3 28），节点名不包含 `ip:port` 端点（端点见各节点的 `server` / `port` 字段）：
 
 | 节点名示例 | 类型 | 说明 |
 |---|---|---|
-| `Warp[AmneziaWG]-1 162.159.192.1:2408` … `-8 162.159.192.2:4500` | `wireguard` | AmneziaWG 参数混淆的 WireGuard（缺省端口 2408） |
-| `Warp[MASQUE_H2]-1 162.159.198.1:443` … `-28 162.159.199.2:8095` | `masque` | MASQUE over HTTP/2（TCP），缺省端口 443 |
-| `Warp[MASQUE_H3]-1 162.159.198.1:443` … `-28 162.159.199.2:8095` | `masque` | MASQUE over HTTP/3（QUIC），缺省端口 443 |
+| `AmneziaWG-1`、`AmneziaWG-2` … | `wireguard` | AmneziaWG 参数混淆的 WireGuard（缺省端口 2408） |
+| `MASQUE_H2-1` … `MASQUE_H2-28` | `masque` | MASQUE over HTTP/2（TCP），缺省端口 443 |
+| `MASQUE_H3-1` … `MASQUE_H3-28` | `masque` | MASQUE over HTTP/3（QUIC），缺省端口 443 |
 
 策略组共 3 个，且都覆盖全部 64 个节点：
 
