@@ -15,7 +15,11 @@
     var state = {
         status: null,
         subUrl: "",
-        redirected: false
+        redirected: false,
+        // 只缓存公钥/私钥两个字段，/api/keys 返回的 token 等敏感字段一律不进内存
+        keys: { wg: null, masque: null },
+        // 私钥是否明文展开（默认掩码）
+        reveal: { wg: false, masque: false }
     };
 
     /* ------------------------------ DOM 引用 ------------------------------ */
@@ -31,21 +35,29 @@
         btnLogout: $("btn-logout"),
 
         wgDevice: $("wg-device"),
-        wgAddress: $("wg-address"),
-        wgSource: $("wg-source"),
         wgTs: $("wg-ts"),
+        wgState: $("wg-state"),
+        wgPub: $("wg-pub"),
+        wgPriv: $("wg-priv"),
+        wgPubCopy: $("wg-pub-copy"),
+        wgPrivCopy: $("wg-priv-copy"),
+        wgPrivToggle: $("wg-priv-toggle"),
         masqueDevice: $("masque-device"),
-        masqueServer: $("masque-server"),
-        masqueAddress: $("masque-address"),
         masqueTs: $("masque-ts"),
+        masqueState: $("masque-state"),
+        masquePub: $("masque-pub"),
+        masquePriv: $("masque-priv"),
+        masquePubCopy: $("masque-pub-copy"),
+        masquePrivCopy: $("masque-priv-copy"),
+        masquePrivToggle: $("masque-priv-toggle"),
         btnInit: $("btn-init"),
-        btnReinit: $("btn-reinit"),
 
         subUrl: $("sub-url"),
-        subTokenMasked: $("sub-token-masked"),
+        subQr: $("sub-qr"),
+        subQrBox: $("sub-qr-box"),
         btnCopy: $("btn-copy"),
-        btnOpen: $("btn-open"),
-        btnResetToken: $("btn-reset-token"),
+        btnClash: $("btn-clash"),
+        btnResetSub: $("btn-reset-sub"),
 
         initProgress: $("init-progress"),
 
@@ -164,6 +176,17 @@
     }
 
     /**
+     * 密钥掩码：保留少量首尾字符便于用户核对，中段一律遮蔽。
+     * 长度不足 12 时连首尾都不露出，避免整串被拼出来。
+     * @param {string} k 明文密钥
+     * @returns {string}
+     */
+    function maskKey(k) {
+        if (typeof k !== "string" || !k || k.length < 12) return "••••••••";
+        return k.slice(0, 6) + "••••••••" + k.slice(k.length - 4);
+    }
+
+    /**
      * 复制文本：优先 clipboard API，失败回退 select + execCommand。
      * @param {string} textValue
      * @returns {Promise<boolean>}
@@ -199,6 +222,46 @@
 
     /* ------------------------------ 状态渲染 ------------------------------ */
 
+    /**
+     * 渲染某段凭证的公钥/私钥单元格与配套按钮显隐。
+     * 无密钥时单元格降级为「未注册」并隐藏按钮，避免用户点到空内容。
+     * @param {"wg"|"masque"} stage 阶段名
+     */
+    function renderKeys(stage) {
+        var isWg = stage === "wg";
+        var item = state.keys ? state.keys[stage] : null;
+        var hasKey = !!(item && (item.publicKey || item.privateKey));
+
+        var pubCell = isWg ? el.wgPub : el.masquePub;
+        var privCell = isWg ? el.wgPriv : el.masquePriv;
+        var pubCopy = isWg ? el.wgPubCopy : el.masquePubCopy;
+        var privCopy = isWg ? el.wgPrivCopy : el.masquePrivCopy;
+        var privToggle = isWg ? el.wgPrivToggle : el.masquePrivToggle;
+
+        if (!hasKey) {
+            pubCell.textContent = "未注册";
+            pubCell.classList.add("is-empty");
+            privCell.textContent = "未注册";
+            privCell.classList.add("is-empty");
+            pubCopy.hidden = true;
+            privCopy.hidden = true;
+            privToggle.hidden = true;
+            return;
+        }
+
+        pubCell.classList.remove("is-empty");
+        privCell.classList.remove("is-empty");
+
+        pubCell.textContent = item.publicKey || "—";
+        var revealed = !!state.reveal[stage];
+        privCell.textContent = revealed ? (item.privateKey || "—") : maskKey(item.privateKey);
+        privToggle.textContent = revealed ? "隐藏" : "显示";
+
+        pubCopy.hidden = false;
+        privCopy.hidden = false;
+        privToggle.hidden = false;
+    }
+
     function renderStatus(body) {
         state.status = body;
 
@@ -212,36 +275,77 @@
             el.badgeInitText.textContent = "未初始化";
         }
 
+        // 设备 ID 与注册时间来自脱敏摘要，完整密钥走 /api/keys 单独渲染
         var wg = body && body.wg ? body.wg : null;
         if (wg) {
             setText(el.wgDevice, wg.deviceId || "—", false);
-            setText(el.wgAddress, wg.addressV4 || "—", false);
-            setText(el.wgSource, wg.source || "—", false);
             setText(el.wgTs, fmtTs(wg.ts), false);
         } else {
             setText(el.wgDevice, "未注册", true);
-            setText(el.wgAddress, "未注册", true);
-            setText(el.wgSource, "未注册", true);
             setText(el.wgTs, "未注册", true);
         }
+        el.wgState.textContent = wg ? "已就绪" : "未注册";
+        el.wgState.className = "cred-state " + (wg ? "is-ok" : "is-off");
 
         var masque = body && body.masque ? body.masque : null;
         if (masque) {
             setText(el.masqueDevice, masque.deviceId || "—", false);
-            setText(el.masqueServer, masque.serverV4 || "—", false);
-            setText(el.masqueAddress, masque.addressV4 || "—", false);
             setText(el.masqueTs, fmtTs(masque.ts), false);
         } else {
             setText(el.masqueDevice, "未注册", true);
-            setText(el.masqueServer, "未注册", true);
-            setText(el.masqueAddress, "未注册", true);
             setText(el.masqueTs, "未注册", true);
         }
+        el.masqueState.textContent = masque ? "已就绪" : "未注册";
+        el.masqueState.className = "cred-state " + (masque ? "is-ok" : "is-off");
 
-        el.subTokenMasked.textContent = (body && body.subTokenMasked) || "--";
+        // 按钮文案随"KV 是否为空"变化，但永不禁用：齐全时它承担重置入口
+        el.btnInit.textContent = (wg || masque) ? "初始化重置" : "初始化注册";
+    }
 
-        // 只有两段凭证都齐了才禁用「初始化」；缺一段时要允许用它补齐
-        el.btnInit.disabled = !!(wg && masque);
+    /**
+     * 从 /api/keys 的单段记录里只摘出公钥/私钥。
+     * 记录里的 token、deviceId 等一律丢弃：token 属于订阅凭据，不该留在页面内存里。
+     * @param {any} rec 接口返回的原始记录
+     * @returns {{privateKey: string, publicKey: string}|null}
+     */
+    function pickKeyPair(rec) {
+        if (!rec) return null;
+        return {
+            privateKey: typeof rec.privateKey === "string" ? rec.privateKey : "",
+            publicKey: typeof rec.publicKey === "string" ? rec.publicKey : ""
+        };
+    }
+
+    /**
+     * 读取完整凭证里的公钥/私钥并刷新渲染。
+     * 失败只降级为「无密钥」并写日志，不打断状态刷新流程。
+     * @returns {Promise<void>}
+     */
+    async function loadKeys() {
+        var r = null;
+        try {
+            r = await api("/api/keys");
+        } catch (e) {
+            log("读取凭证密钥失败：" + (e && e.message ? e.message : e), "err");
+            state.keys = { wg: null, masque: null };
+            state.reveal = { wg: false, masque: false };
+            return;
+        }
+
+        if (!r.ok) {
+            log("读取凭证密钥失败：" + errOf(r), "err");
+            state.keys = { wg: null, masque: null };
+            state.reveal = { wg: false, masque: false };
+            return;
+        }
+
+        var body = r.body || {};
+        state.keys = {
+            wg: pickKeyPair(body.wg),
+            masque: pickKeyPair(body.masque)
+        };
+        // 取到的可能是新私钥（重新注册后），一律回到掩码态
+        state.reveal = { wg: false, masque: false };
     }
 
     async function loadStatus(quiet) {
@@ -251,6 +355,15 @@
             return null;
         }
         renderStatus(r.body);
+        // 先清空并按"无密钥"降级渲染，避免刷新瞬间还展示上一轮的旧密钥
+        state.keys = { wg: null, masque: null };
+        state.reveal = { wg: false, masque: false };
+        renderKeys("wg");
+        renderKeys("masque");
+        // 每次刷新都重新取密钥：注册完成后私钥会变，缓存不能沿用旧值
+        await loadKeys();
+        renderKeys("wg");
+        renderKeys("masque");
         if (!quiet) {
             log("状态已刷新：initialized=" + (r.body && r.body.initialized ? "true" : "false")
                 + "，rawBase=" + ((r.body && r.body.rawBase) || "-"));
@@ -258,14 +371,38 @@
         return r.body;
     }
 
+    /**
+     * 生成并展示订阅链接二维码。
+     * 链接只交给 WarpQR 编码，不拼进任何 HTML 属性；失败时清空并隐藏二维码区。
+     * @param {string} url 订阅链接
+     */
+    function renderSubQr(url) {
+        if (!el.subQr || !el.subQrBox) return;
+        if (!url || !window.WarpQR || typeof window.WarpQR.toSvg !== "function") {
+            el.subQrBox.textContent = "";
+            el.subQr.hidden = true;
+            return;
+        }
+        try {
+            var svg = window.WarpQR.toSvg(url);
+            el.subQrBox.innerHTML = svg;
+            el.subQr.hidden = false;
+        } catch (e) {
+            el.subQrBox.textContent = "";
+            el.subQr.hidden = true;
+            log("生成二维码失败：" + (e && e.message ? e.message : e), "err");
+        }
+    }
+
     async function loadSubToken() {
         var r = await api("/api/subtoken");
         if (!r.ok) {
-            log("读取订阅 token 失败：" + errOf(r), "err");
+            log("读取订阅链接失败：" + errOf(r), "err");
             return;
         }
         state.subUrl = (r.body && r.body.subUrl) || "";
         el.subUrl.value = state.subUrl;
+        renderSubQr(state.subUrl);
     }
 
     /* ------------------------------ 凭证注册 ------------------------------ */
@@ -453,45 +590,78 @@
             el.initProgress.textContent = "初始化失败：" + msg;
         } finally {
             el.btnInit.disabled = false;
-            el.btnReinit.disabled = false;
         }
     }
 
+    /**
+     * 单一入口按钮：缺哪段补哪段；两段齐全时转为「初始化重置」。
+     * 重置会覆盖旧凭证，因此齐全时必须先确认。
+     */
     async function onInit() {
-        var s = state.status || {};
-        var stages = [];
-        if (!s.wg) stages.push("wg");
-        if (!s.masque) stages.push("masque");
-        if (!stages.length) {
-            log("凭证已齐全，如需刷新额度请点「再次初始化」", "info");
+        // 状态未知时不能按"两段都缺"直接去注册：先补取一次状态，仍拿不到就只提示
+        if (!state.status) {
+            try {
+                await loadStatus(true);
+            } catch (e) {
+                /* 网络异常同样按状态未知处理，由下面统一提示 */
+            }
+        }
+        if (!state.status) {
+            log("无法读取当前状态，请稍后重试", "err");
             return;
         }
+
+        var s = state.status;
+        var stages = [];
+        var label = "初始化注册";
+
+        if (s.wg && s.masque) {
+            var ok = window.confirm(
+                "重新初始化会重新注册设备凭证，旧凭证将被覆盖，已导入的客户端需要重新拉取订阅。\n\n"
+                + "会先自动探测可用代理，可能需要几十秒。\n\n确定继续？");
+            if (!ok) return;
+            stages = ["wg", "masque"];
+            label = "初始化重置";
+        } else {
+            if (!s.wg) stages.push("wg");
+            if (!s.masque) stages.push("masque");
+        }
+
         el.btnInit.disabled = true;
-        el.btnReinit.disabled = true;
         try {
-            await autoInit(stages, "初始化");
+            await autoInit(stages, label);
         } finally {
             el.btnInit.disabled = false;
-            el.btnReinit.disabled = false;
             await loadStatus(true);
         }
     }
 
-    async function onReinit() {
-        var ok = window.confirm(
-            "再次初始化会重新注册设备凭证，旧凭证将被覆盖，已导入的客户端需要重新拉取订阅。\n\n"
-            + "会先自动探测可用代理，可能需要几十秒。\n\n确定继续？");
-        if (!ok) return;
+    /* ------------------------------ 凭证密钥交互 ------------------------------ */
 
-        el.btnInit.disabled = true;
-        el.btnReinit.disabled = true;
-        try {
-            await autoInit(["wg", "masque"], "再次初始化");
-        } finally {
-            el.btnInit.disabled = false;
-            el.btnReinit.disabled = false;
-            await loadStatus(true);
+    /**
+     * 复制某段凭证的公钥或私钥。密钥值只进剪贴板，日志只记动作与结果。
+     * @param {"wg"|"masque"} stage 阶段名
+     * @param {"pub"|"priv"} which 复制公钥还是私钥
+     */
+    async function copyKey(stage, which) {
+        var item = state.keys ? state.keys[stage] : null;
+        var label = (stage === "wg" ? "WireGuard" : "MASQUE") + (which === "pub" ? " 公钥" : " 私钥");
+        var value = item ? (which === "pub" ? item.publicKey : item.privateKey) : "";
+        if (!value) {
+            log("尚未读取到 " + label + "，请先刷新状态", "err");
+            return;
         }
+        var ok = await copyText(value);
+        log(ok ? label + "已复制到剪贴板" : "复制失败，请手动选中文本复制", ok ? "ok" : "err");
+    }
+
+    /**
+     * 切换某段私钥的明文/掩码显示。
+     * @param {"wg"|"masque"} stage 阶段名
+     */
+    function toggleReveal(stage) {
+        state.reveal[stage] = !state.reveal[stage];
+        renderKeys(stage);
     }
 
     /* ------------------------------ 订阅相关 ------------------------------ */
@@ -501,19 +671,20 @@
             "重置后旧订阅链接会立即失效，所有已导入的客户端都拉不到配置。\n\n确定重置？");
         if (!ok) return;
 
-        el.btnResetToken.disabled = true;
+        el.btnResetSub.disabled = true;
         try {
             var r = await api("/api/subtoken/reset", { method: "POST" });
             if (!r.ok) {
-                log("重置订阅 token 失败：" + errOf(r), "err");
+                log("重置订阅链接失败：" + errOf(r), "err");
                 return;
             }
             state.subUrl = (r.body && r.body.subUrl) || "";
             el.subUrl.value = state.subUrl;
-            log("订阅 token 已重置，新地址已写入输入框", "ok");
+            renderSubQr(state.subUrl);
+            log("订阅链接已重置，新地址已写入输入框", "ok");
             await loadStatus(true);
         } finally {
-            el.btnResetToken.disabled = false;
+            el.btnResetSub.disabled = false;
         }
     }
 
@@ -544,21 +715,41 @@
 
         el.btnLogout.addEventListener("click", onLogout);
         el.btnInit.addEventListener("click", onInit);
-        el.btnReinit.addEventListener("click", onReinit);
-        el.btnResetToken.addEventListener("click", onResetToken);
+        el.btnResetSub.addEventListener("click", onResetToken);
+
+        el.wgPubCopy.addEventListener("click", function () {
+            copyKey("wg", "pub");
+        });
+        el.wgPrivCopy.addEventListener("click", function () {
+            copyKey("wg", "priv");
+        });
+        el.wgPrivToggle.addEventListener("click", function () {
+            toggleReveal("wg");
+        });
+        el.masquePubCopy.addEventListener("click", function () {
+            copyKey("masque", "pub");
+        });
+        el.masquePrivCopy.addEventListener("click", function () {
+            copyKey("masque", "priv");
+        });
+        el.masquePrivToggle.addEventListener("click", function () {
+            toggleReveal("masque");
+        });
 
         el.btnCopy.addEventListener("click", async function () {
             var ok = await copyText(el.subUrl.value || state.subUrl);
-            log(ok ? "订阅地址已复制到剪贴板" : "复制失败，请手动选中输入框内容", ok ? "ok" : "err");
+            log(ok ? "订阅链接已复制到剪贴板" : "复制失败，请手动选中输入框内容", ok ? "ok" : "err");
         });
 
-        el.btnOpen.addEventListener("click", function () {
+        el.btnClash.addEventListener("click", function () {
             var url = el.subUrl.value || state.subUrl;
             if (!url) {
-                log("订阅地址尚未就绪", "err");
+                log("订阅链接尚未就绪", "err");
                 return;
             }
-            window.open(url, "_blank", "noopener");
+            // 走 clash:// 协议直接唤起客户端导入，不新开标签页
+            window.location.href = "clash://install-config?url=" + encodeURIComponent(url);
+            log("正在唤起 Clash 导入订阅", "info");
         });
 
         el.btnLogClear.addEventListener("click", function () {
@@ -583,7 +774,7 @@
             if (body && body.initialized) {
                 log("已检测到完整凭证，可直接拉取订阅", "ok");
             } else {
-                log("凭证不完整，请点击「初始化」注册 WARP 设备", "info");
+                log("凭证不完整，请点击「初始化注册」注册 WARP 设备", "info");
             }
             await loadSubToken();
         } catch (e) {

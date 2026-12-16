@@ -26,95 +26,91 @@
     <section class="card" id="card-cred">
       <div class="card-head">
         <h2>WARP 凭证</h2>
-        <span class="spacer"></span>
       </div>
-      <p class="card-hint">
-        两段凭证分别写入 KV：<code>warp:wg:v1</code>（AmneziaWG）与 <code>warp:masque:v1</code>（MASQUE）。
-        注册走「先直连、被限流后转代理隧道」的降级链，代理质量决定成功率。
-      </p>
 
-      <div class="group-label">AmneziaWG</div>
-      <div class="kv-row"><span class="k">设备 ID</span><span class="v muted" id="wg-device">未注册</span></div>
-      <div class="kv-row"><span class="k">内网地址</span><span class="v muted" id="wg-address">未注册</span></div>
-      <div class="kv-row"><span class="k">来源</span><span class="v muted" id="wg-source">未注册</span></div>
-      <div class="kv-row"><span class="k">注册时间</span><span class="v muted" id="wg-ts">未注册</span></div>
+      <!-- 两段凭证上下排列：卡片只占半屏宽，内部再并排会被挤到无法阅读 -->
+      <div class="cred-block">
+        <div class="cred-head">
+          <span class="cred-name">WireGuard</span>
+          <span class="cred-state is-off" id="wg-state">未注册</span>
+        </div>
+        <div class="cred-row">
+          <span class="cred-k">设备 ID</span>
+          <span class="cred-v muted" id="wg-device">未注册</span>
+        </div>
+        <div class="cred-row">
+          <span class="cred-k">公钥</span>
+          <code class="cred-key is-empty" id="wg-pub">未注册</code>
+          <button class="cred-btn" id="wg-pub-copy" type="button" hidden>复制</button>
+        </div>
+        <div class="cred-row">
+          <span class="cred-k">私钥</span>
+          <code class="cred-key is-empty" id="wg-priv">未注册</code>
+          <button class="cred-btn" id="wg-priv-toggle" type="button" hidden>显示</button>
+          <button class="cred-btn" id="wg-priv-copy" type="button" hidden>复制</button>
+        </div>
+        <div class="cred-row">
+          <span class="cred-k">注册时间</span>
+          <span class="cred-v muted" id="wg-ts">未注册</span>
+        </div>
+      </div>
 
-      <div class="group-label">MASQUE</div>
-      <div class="kv-row"><span class="k">设备 ID</span><span class="v muted" id="masque-device">未注册</span></div>
-      <div class="kv-row"><span class="k">边缘地址</span><span class="v muted" id="masque-server">未注册</span></div>
-      <div class="kv-row"><span class="k">内网地址</span><span class="v muted" id="masque-address">未注册</span></div>
-      <div class="kv-row"><span class="k">注册时间</span><span class="v muted" id="masque-ts">未注册</span></div>
+      <div class="cred-block">
+        <div class="cred-head">
+          <span class="cred-name">MASQUE</span>
+          <span class="cred-state is-off" id="masque-state">未注册</span>
+        </div>
+        <div class="cred-row">
+          <span class="cred-k">设备 ID</span>
+          <span class="cred-v muted" id="masque-device">未注册</span>
+        </div>
+        <div class="cred-row">
+          <span class="cred-k">公钥</span>
+          <code class="cred-key is-empty" id="masque-pub">未注册</code>
+          <button class="cred-btn" id="masque-pub-copy" type="button" hidden>复制</button>
+        </div>
+        <div class="cred-row">
+          <span class="cred-k">私钥</span>
+          <code class="cred-key is-empty" id="masque-priv">未注册</code>
+          <button class="cred-btn" id="masque-priv-toggle" type="button" hidden>显示</button>
+          <button class="cred-btn" id="masque-priv-copy" type="button" hidden>复制</button>
+        </div>
+        <div class="cred-row">
+          <span class="cred-k">注册时间</span>
+          <span class="cred-v muted" id="masque-ts">未注册</span>
+        </div>
+      </div>
 
       <div class="btn-row">
-        <button class="btn btn-primary" id="btn-init" type="button">初始化</button>
-        <button class="btn" id="btn-reinit" type="button">再次初始化（刷新额度）</button>
+        <button class="btn btn-primary" id="btn-init" type="button">初始化注册</button>
       </div>
       <div class="progress-line" id="init-progress"></div>
-      <div class="hint-line">初始化会自动拉取代理列表 → 浏览器逐条探测可用性 → 交给 /api/reg 注册；探测在浏览器侧进行，不占用 Worker 的 50 条子请求配额。</div>
+      <div class="hint-line">点击初始化完成 WARP 凭证注册，凭证齐全后即可拉取订阅。</div>
     </section>
 
     <!-- 卡片：订阅 -->
     <section class="card" id="card-sub">
       <div class="card-head">
-        <h2>订阅</h2>
+        <h2>订阅管理</h2>
       </div>
       <p class="card-hint">
-        订阅地址内含独立 token，凭 token 即可拉取配置，不需要登录态。
-        重置 token 后旧链接立即失效，已导入的客户端需要重新添加。
+        复制订阅链接或扫码导入客户端。重置订阅链接后旧链接立即失效，已导入的客户端需要重新添加。
       </p>
 
       <div class="sub-url-row">
         <input class="text-input" id="sub-url" type="text" readonly spellcheck="false"
                placeholder="正在读取...">
-        <button class="btn" id="btn-copy" type="button">复制</button>
-        <button class="btn" id="btn-open" type="button">打开</button>
+        <button class="btn" id="btn-copy" type="button">复制订阅</button>
+        <button class="btn" id="btn-clash" type="button">导入Clash</button>
       </div>
 
       <div class="btn-row">
-        <button class="btn btn-danger" id="btn-reset-token" type="button">重置订阅 token</button>
+        <button class="btn btn-danger" id="btn-reset-sub" type="button">重置订阅链接</button>
       </div>
 
-      <div class="group-label">当前 token（脱敏）</div>
-      <div class="kv-row"><span class="k">token</span><span class="v" id="sub-token-masked">--</span></div>
-    </section>
-
-    <!-- 卡片：接口速查 -->
-    <section class="card span-2" id="card-api">
-      <div class="card-head">
-        <h2>接口速查</h2>
-      </div>
-      <p class="card-hint">
-        脚本化调用时把 <code>X-Auth-Key</code> 换成 <code>/api/login</code> 返回的 <code>key</code>，
-        或直接使用登录后浏览器 Cookie。示例域名请替换成你自己的 Worker 域名。
-      </p>
-
-      <div class="api-list">
-        <div class="api-item">
-          <div class="api-name">GET /sub?token=&lt;订阅 token&gt;</div>
-          <pre>curl -sSL "https://example.workers.dev/sub?token=&lt;token&gt;" -o warp.yaml</pre>
-        </div>
-        <div class="api-item">
-          <div class="api-name">GET /api/status</div>
-          <pre>curl -sS "https://example.workers.dev/api/status" \
-  -H "X-Auth-Key: &lt;AUTH_KEY&gt;"</pre>
-        </div>
-        <div class="api-item">
-          <div class="api-name">GET /api/proxies?limit=400</div>
-          <pre>curl -sS "https://example.workers.dev/api/proxies?limit=400" \
-  -H "X-Auth-Key: &lt;AUTH_KEY&gt;"</pre>
-        </div>
-        <div class="api-item">
-          <div class="api-name">POST /api/check（单条探测，注册前由面板自动调用）</div>
-          <pre>curl -sS -X POST "https://example.workers.dev/api/check" \
-  -H "X-Auth-Key: &lt;AUTH_KEY&gt;" -H "content-type: application/json" \
-  -d '{"proxies":["http://1.2.3.4:8080"],"mode":"connect","timeout":6000}'</pre>
-        </div>
-        <div class="api-item">
-          <div class="api-name">POST /api/reg</div>
-          <pre>curl -sS -X POST "https://example.workers.dev/api/reg" \
-  -H "X-Auth-Key: &lt;AUTH_KEY&gt;" -H "content-type: application/json" \
-  -d '{"stage":"wg","proxies":["http://1.2.3.4:8080"]}'</pre>
-        </div>
+      <div class="sub-qr" id="sub-qr" hidden>
+        <div class="sub-qr-box" id="sub-qr-box"></div>
+        <div class="sub-qr-tip">手机扫码导入订阅</div>
       </div>
     </section>
 
@@ -133,6 +129,7 @@
 
 </div>
 
+<script src="/admin/qr.js"></script>
 <script src="/admin/app.js"></script>
 </body>
 </html>
