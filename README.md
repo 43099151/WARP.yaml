@@ -1,4 +1,6 @@
-# WARP → mihomo 订阅
+# WARP订阅管理面板
+
+WARP → mihomo 订阅生成
 
 在 Cloudflare Workers / Pages 上运行的「WARP 凭证注册 + mihomo 订阅」一体化服务。
 零外部依赖：后端只有 `_worker.js` 一个 ESM 文件，管理面板是纯原生 HTML/CSS/JS。

@@ -1,5 +1,5 @@
 /* =============================================================================
- * WARP -> mihomo 订阅生成器（Cloudflare Workers / Pages 函数 单文件后端）
+ * WARP订阅管理面板 — WARP -> mihomo 订阅生成（Cloudflare Workers / Pages 单文件后端）
  *
  * 设计要点
  *   1. 单文件自包含（ESM），零外部依赖：Worker 与 Pages 高级模式共用同一入口。
@@ -2489,7 +2489,7 @@ function fallbackLoginHtml() {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WARP 订阅生成器 · 登录</title>
+<title>WARP订阅管理面板 · 登录</title>
 <style>
 :root{color-scheme:dark}
 *{box-sizing:border-box}
@@ -2513,7 +2513,7 @@ button[disabled]{opacity:.6;cursor:progress}
 </head>
 <body>
 <form class="card" id="f">
-  <h1>WARP 订阅生成器</h1>
+  <h1>WARP订阅管理面板</h1>
   <p class="sub">输入管理员密码以进入面板</p>
   <label for="p">管理员密码</label>
   <input id="p" type="password" autocomplete="current-password" placeholder="ADMIN" required>
