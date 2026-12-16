@@ -5,7 +5,7 @@
  *   - 所有请求都带 credentials: "same-origin"，鉴权靠 HttpOnly Cookie。
  *   - 任何接口返回 401 都视为会话失效：写日志后跳回登录页。
  *   - 日志统一放 state.logs，界面最多保留 300 条。
- *   - 初始化 = 确认弹窗 → 流程弹窗 → 真实调用 /api/proxies + /api/check + /api/reg。
+ *   - 初始化 = 确认弹窗 → 流程弹窗 → 真实调用 /api/reg（wg → masque）。
  *   - 代码风格沿用 ES5 语法（无箭头函数 / 无模块语法），便于直接反代上线。
  * ========================================================================== */
 
@@ -18,18 +18,12 @@
     var MASK = "••••••••";
     var SVG_NS = "http://www.w3.org/2000/svg";
 
-    /* 初始化流程参数（与后端 /api/proxies、/api/check、/api/reg 的语义保持一致） */
-    var PROXY_SCAN_LIMIT = 400;   // 一次最多拉多少候选
-    var PROBE_CONCURRENCY = 6;    // 浏览器侧并发（同域默认 6 连接）
-    var PROBE_NEED = 6;           // 凑够几个可用代理就停止探测
-    var PROBE_TIMEOUT_MS = 6000;  // 单条探测超时
+    /* 初始化流程参数（与后端 /api/reg 的语义保持一致） */
 
-    /* 流程四步：固定顺序，进度锚点为每步结束时的百分比 */
-    var PHASES = ["fetch", "probe", "wg", "masque"];
-    var PHASE_PCT = { fetch: 15, probe: 50, wg: 75, masque: 100 };
+    /* 流程两步：固定顺序，进度锚点为每步结束时的百分比 */
+    var PHASES = ["wg", "masque"];
+    var PHASE_PCT = { wg: 50, masque: 100 };
     var STEP_LABEL = {
-        fetch: "获取候选代理",
-        probe: "探测可用代理",
         wg: "注册 WireGuard 凭证",
         masque: "注册 MASQUE 凭证"
     };
@@ -42,7 +36,7 @@
         reveal: { wg: false, masque: false },
         logs: [],
         running: false,      // 初始化流程是否运行中
-        activeStep: null,    // 当前步骤 id（fetch / probe / wg / masque）
+        activeStep: null,    // 当前步骤 id（wg / masque）
         redirected: false    // 已触发过会话失效跳转，避免重复跳转
     };
 
@@ -136,7 +130,7 @@
         toastRegion: $("toast-region")
     };
 
-    /* 四个流程步骤节点（按 data-step 索引） */
+    /* 两步流程步骤节点（按 data-step 索引） */
     var stepEls = {};
     (function () {
         var nodes = el.wfSteps ? el.wfSteps.querySelectorAll(".wf-step") : [];
@@ -652,7 +646,7 @@
     function stepSummary(step) {
         var idx = PHASES.indexOf(step);
         if (idx < 0) return "准备初始化流程…";
-        return "第 " + (idx + 1) + " / 4 步 · " + STEP_LABEL[step];
+        return "第 " + (idx + 1) + " / 2 步 · " + STEP_LABEL[step];
     }
 
     /** 渲染某段凭证卡：设备 ID / 注册时间 / 公钥 / 私钥（默认掩码）与按钮可用性。 */
@@ -859,7 +853,7 @@
         } else if (!loaded) {
             el.credActionNote.textContent = "正在读取实例状态…";
         } else if (ready) {
-            el.credActionNote.textContent = "需要刷新凭证时再执行初始化，流程会重新探测代理并覆盖当前凭证。";
+            el.credActionNote.textContent = "需要刷新凭证时再执行初始化，流程会重新注册并覆盖当前凭证。";
         } else {
             el.credActionNote.textContent = "尚未初始化：完成流程后会生成两类凭证与订阅链接。";
         }
@@ -1089,9 +1083,7 @@
     }
 
     function resetSteps() {
-        setStep("fetch", "pending", "等待开始");
-        setStep("probe", "pending", "等待前一步完成");
-        setStep("wg", "pending", "等待前一步完成");
+        setStep("wg", "pending", "等待开始");
         setStep("masque", "pending", "等待前一步完成");
     }
 
@@ -1125,8 +1117,8 @@
         wfModalState.done = false;
 
         el.wfTitle.textContent = "正在初始化";
-        el.wfDesc.textContent = "自动探测公共代理，并依次注册 WireGuard 与 MASQUE 凭证。执行期间请保持页面打开。";
-        el.wfFootNote.textContent = "流程约需 20–60 秒，请保持页面打开；完成后窗口会保留结果供你确认。";
+        el.wfDesc.textContent = "依次注册 WireGuard 与 MASQUE 凭证。执行期间请保持页面打开。";
+        el.wfFootNote.textContent = "流程约需 10–40 秒，请保持页面打开；完成后窗口会保留结果供你确认。";
         setWfRunningChrome();
 
         el.wfBackdrop.hidden = false;
@@ -1163,9 +1155,9 @@
             el.wfDesc.textContent = "两类凭证与订阅链接均已就绪，可以关闭窗口继续使用。";
             el.wfFootNote.textContent = "流程已完成；关闭窗口后即可复制或扫码导入订阅。";
             paintWfBadge("ok", "已完成", false);
-            paintProgress(100, "全部步骤已完成", "4 / 4 步", "耗时 " + (ms / 1000).toFixed(1) + " 秒");
+            paintProgress(100, "全部步骤已完成", "2 / 2 步", "耗时 " + (ms / 1000).toFixed(1) + " 秒");
         } else {
-            // 兼容两种入参：字符串（取候选 / 探测阶段中断）与明细对象（逐阶段注册后的汇总）
+            // 兼容两种入参：字符串（中断原因）与明细对象（逐阶段注册后的汇总）
             var detail = info && typeof info === "object"
                 ? info
                 : { message: info || "未知错误", partial: false, okCount: 0, total: 0, allFailed: false };
@@ -1255,130 +1247,22 @@
 
     /* ------------------------------ 初始化流程（真实请求） ------------------------------ */
 
-    /** 升序比较器：按单项延迟排序可用代理。 */
-    function byMs(a, b) {
-        return a.ms - b.ms;
-    }
-
     /**
-     * 限制并发的批量映射（本文件内自实现，绝不全量 Promise.all）。
-     * 结果顺序与输入一致；worker 抛错会向上冒泡。
-     * @param {any[]} items 输入数组
-     * @param {number} limit 并发上限
-     * @param {Function} worker 处理函数 (item, index) => Promise<any>
-     * @returns {Promise<any[]>}
-     */
-    async function mapLimit(items, limit, worker) {
-        var out = new Array(items.length);
-        if (!items.length) return out;
-        var n = Math.max(1, Math.min(Math.floor(limit) || 1, items.length));
-        var cursor = 0;
-        var runners = [];
-        for (var i = 0; i < n; i++) {
-            runners.push((async function () {
-                for (;;) {
-                    var cur = cursor++;
-                    if (cur >= items.length) return;
-                    out[cur] = await worker(items[cur], cur);
-                }
-            })());
-        }
-        await Promise.all(runners);
-        return out;
-    }
-
-    /**
-     * 拉取候选代理列表（GET /api/proxies?limit=400）。
-     * @returns {Promise<string[]>}
-     */
-    async function fetchCandidates() {
-        var r = await api("/api/proxies?limit=" + PROXY_SCAN_LIMIT);
-        if (r.status === 401) throw new Error("会话已失效，请重新登录");
-        if (!r.ok) throw new Error("代理列表获取失败：" + errOf(r));
-
-        var list = (r.body && r.body.list) || [];
-        if (!list.length) throw new Error("代理列表为空");
-
-        log("已获取 " + list.length + " 个候选代理，开始逐条探测（并发 " + PROBE_CONCURRENCY
-            + "，凑够 " + PROBE_NEED + " 个可用即停止）", "info");
-        return list;
-    }
-
-    /**
-     * findProxies：浏览器侧逐条探测候选代理（每次探测都是独立的 POST /api/check，
-     * 约 1 条 Worker 子请求），凑够 PROBE_NEED 个可用代理即停止，
-     * 不会吃掉单次调用 50 条子请求的配额。
-     * @param {string[]} list 候选代理
-     * @returns {Promise<{found: string[], done: number, total: number}>} 按延迟升序的可用代理
-     */
-    async function findProxies(list) {
-        var total = list.length;
-        var done = 0;
-        var found = [];
-        var stopped = false;
-        var stepNode = stepEls.probe;
-        var metricNode = stepNode ? stepNode.querySelector(".wf-metric") : null;
-
-        await mapLimit(list, PROBE_CONCURRENCY, async function (link) {
-            if (stopped) return;
-
-            var res = await api("/api/check", {
-                method: "POST",
-                body: { proxies: [link], mode: "connect", timeout: PROBE_TIMEOUT_MS }
-            });
-            done += 1;
-
-            // 会话失效必须整体中断，由调用方统一提示
-            if (res.status === 401) throw new Error("会话已失效，请重新登录");
-
-            if (!res.ok) {
-                log("代理探测请求失败：" + errOf(res), "err");
-            } else {
-                var item = res.body && res.body.results ? res.body.results[0] : null;
-                if (item && item.ok) {
-                    found.push({
-                        link: item.link || link,
-                        ms: Number(item.ms) || 0,
-                        type: item.type || "",
-                        host: item.host || "",
-                        port: item.port || 0
-                    });
-                    log("可用代理 " + (item.link || link) + "（" + (Number(item.ms) || 0) + "ms）", "ok");
-                    if (found.length >= PROBE_NEED) stopped = true;
-                }
-            }
-
-            var pct = PHASE_PCT.fetch + (PHASE_PCT.probe - PHASE_PCT.fetch) * Math.min(1, found.length / PROBE_NEED);
-            paintProgress(pct);
-            if (metricNode) {
-                metricNode.textContent = "已探测 " + done + " / " + total + " · 可用 " + found.length + " / " + PROBE_NEED;
-            }
-        });
-
-        found.sort(byMs);
-        return {
-            found: found.map(function (x) { return x.link; }),
-            done: done,
-            total: total
-        };
-    }
-
-    /**
-     * 注册单个阶段（POST /api/reg，body 保留原有 {stage, proxies} 语义）。
-     * 失败时把 error / hint / tries 逐条写进日志，并抛出**原始失败原因**（不重复包前缀），
+     * 注册单个阶段（POST /api/reg，body 只有 {stage}）。
+     * 失败时把 error / tries 逐条写进日志，并抛出**原始失败原因**（不重复包前缀），
      * 由 autoInit 统一标记步骤 error 并拼成「WireGuard：<原因>」这样的汇总文案。
+     * 注册链路细节由后端决定，这里只传阶段名。
      * @param {"wg"|"masque"} stage
-     * @param {string[]} proxies 候选代理链接
      * @returns {Promise<any>} /api/reg 响应体
      */
-    async function registerStage(stage, proxies) {
-        log("开始注册阶段 " + stage + "（候选代理 " + proxies.length + " 个）", "info");
+    async function registerStage(stage) {
+        log("开始注册阶段 " + stage, "info");
 
         var r;
         try {
             r = await api("/api/reg", {
                 method: "POST",
-                body: { stage: stage, proxies: proxies }
+                body: { stage: stage }
             });
         } catch (e) {
             // 只上抛原始原因，弹窗文案统一由 autoInit 拼成「WireGuard：<原因>」
@@ -1390,7 +1274,6 @@
         if (!r.ok) {
             var msg = errOf(r);
             log("阶段 " + stage + " 失败：" + msg, "err");
-            if (r.body && r.body.hint) log("提示：" + r.body.hint, "err");
             if (r.body && r.body.tries && r.body.tries.length) {
                 for (var t = 0; t < r.body.tries.length; t++) {
                     log("尝试记录：" + r.body.tries[t], "err");
@@ -1403,7 +1286,7 @@
         var summary = stage === "wg" ? b.wg : b.masque;
         var elapsed = Number(b.elapsed) || 0;
         log("阶段 " + stage + " 成功：deviceId=" + ((summary && summary.deviceId) || "?")
-            + "，尝试代理 " + (b.tried || 0) + " 个，耗时 " + elapsed + "ms", "ok");
+            + "，上游请求 " + (b.tried || 0) + " 次，耗时 " + elapsed + "ms", "ok");
         if (b.partial && b.errors && b.errors.length) {
             for (var k = 0; k < b.errors.length; k++) {
                 log("部分失败[" + b.errors[k].stage + "]：" + b.errors[k].message, "err");
@@ -1413,9 +1296,9 @@
     }
 
     /**
-     * 初始化总流程：获取候选代理 → 浏览器侧探测 → 逐阶段注册 → 刷新整个面板数据。
-     * 取候选 / 探测失败直接中断整个流程；注册阶段逐段容错（与原版 runRegister 语义一致）：
-     * 某段注册失败仍会继续其余待注册阶段，最后按「全部成功 / 部分失败 / 全部失败」收尾。
+     * 初始化总流程：逐阶段注册（wg → masque）→ 刷新整个面板数据。
+     * 注册阶段逐段容错（与原版 runRegister 语义一致）：某段注册失败仍会继续其余待注册阶段，
+     * 最后按「全部成功 / 部分失败 / 全部失败」收尾。
      * 所有失败都在内部消化：标记出错步骤、更新流程弹窗、写日志，绝不向上抛未捕获异常。
      * @param {string[]} stages 需要注册的阶段（缺失哪段补哪段；两段齐全时是重新初始化）
      */
@@ -1424,75 +1307,44 @@
 
         var stagesToRun = stages.slice();
         var startedAt = Date.now();
-        var currentStep = "fetch";
+        var currentStep = "wg";
 
         state.running = true;
-        state.activeStep = "fetch";
+        state.activeStep = PHASES[0];
         renderData();
         resetSteps();
         openWorkflowModal();
         paintWfBadge("accent", "进行中", true);
-        paintProgress(0, "准备初始化流程…", "0 / 4 步", "预计 20–60 秒");
+        paintProgress(0, "准备初始化流程…", "0 / 2 步", "预计 10–40 秒");
         log("初始化流程开始：" + (stagesToRun.length === 2
             ? "重新注册全部凭证"
             : "补注册 " + (stagesToRun.length ? stagesToRun.join("、") : "无") + " 阶段"), "info");
 
         try {
-            /* 01 获取候选代理 */
-            currentStep = "fetch";
-            state.activeStep = "fetch";
-            setStep("fetch", "active", "正在获取候选代理…");
-            paintProgress(0, "正在执行第 1 / 4 步：获取候选代理", "0 / 4 步");
-            renderData();
-
-            var list = await fetchCandidates();
-            setStep("fetch", "done", "已获取 " + list.length + " 个候选代理");
-            paintProgress(PHASE_PCT.fetch, undefined, "1 / 4 步");
-
-            /* 02 探测可用代理 */
-            currentStep = "probe";
-            state.activeStep = "probe";
-            setStep("probe", "active", "浏览器逐条探测可用代理…");
-            paintProgress(PHASE_PCT.fetch, "正在执行第 2 / 4 步：探测可用代理", "1 / 4 步");
-            renderData();
-
-            var probe = await findProxies(list);
-            if (!probe.found.length) {
-                throw new Error("未找到可用代理（已探测 " + probe.done + " / " + probe.total + " 条），请稍后重试");
-            }
-            if (probe.found.length < PROBE_NEED) {
-                log("可用代理不足（" + probe.found.length + " / " + PROBE_NEED
-                    + "），将使用已找到的全部代理继续注册", "info");
-            }
-            setStep("probe", "done", "已探测 " + probe.done + " / " + probe.total
-                + " · 可用 " + probe.found.length + " 个");
-            paintProgress(PHASE_PCT.probe, undefined, "2 / 4 步");
-
-            /* 03 / 04 逐阶段注册：单阶段失败不阻断另一段 */
+            /* 两步逐阶段注册：单阶段失败不阻断另一段 */
             var regResults = [];
             for (var i = 0; i < PHASES.length; i++) {
                 var st = PHASES[i];
-                if (st !== "wg" && st !== "masque") continue;
                 var stepNo = i + 1;
                 var endPct = PHASE_PCT[st];
 
                 if (stagesToRun.indexOf(st) < 0) {
                     // 该阶段已有可用凭证：跳过而不是重复注册
                     setStep(st, "done", "已有凭证，无需重复注册", "已存在");
-                    paintProgress(endPct, undefined, stepNo + " / 4 步");
+                    paintProgress(endPct, undefined, stepNo + " / 2 步");
                     log("阶段 " + st + " 已有凭证，跳过注册", "info");
                     continue;
                 }
 
                 currentStep = st;
                 state.activeStep = st;
-                setStep(st, "active", "正在通过可用代理注册 "
+                setStep(st, "active", "正在注册 "
                     + (st === "wg" ? "WireGuard" : "MASQUE") + " 凭证…");
-                paintProgress(endPct - 25, "正在执行第 " + stepNo + " / 4 步：" + STEP_LABEL[st], (stepNo - 1) + " / 4 步");
+                paintProgress(endPct - 25, "正在执行第 " + stepNo + " / 2 步：" + STEP_LABEL[st], (stepNo - 1) + " / 2 步");
                 renderData();
 
                 try {
-                    var regBody = await registerStage(st, probe.found);
+                    var regBody = await registerStage(st);
                     var regMs = Number(regBody && regBody.elapsed) || 0;
                     setStep(st, "done", "已就绪 · 耗时 " + (regMs / 1000).toFixed(1) + " 秒");
                     regResults.push({ stage: st, ok: true, message: "" });
@@ -1510,7 +1362,7 @@
                 }
 
                 // 失败也推进到本阶段锚点，保证后续阶段进度不倒退
-                paintProgress(endPct, undefined, stepNo + " / 4 步");
+                paintProgress(endPct, undefined, stepNo + " / 2 步");
                 renderData();
             }
 
@@ -1544,7 +1396,7 @@
                     okLabels += (k ? "、" : "") + (succeeded[k] === "wg" ? "WireGuard" : "MASQUE");
                 }
 
-                paintProgress(100, "流程已结束，存在未完成的阶段", "4 / 4 步");
+                paintProgress(100, "流程已结束，存在未完成的阶段", "2 / 2 步");
                 log("初始化流程结束：成功 " + succeeded.length + " / " + regResults.length + " 阶段"
                     + (okLabels ? "（" + okLabels + "）" : "") + "，失败 " + failed.length + " 阶段，耗时 "
                     + (elapsedMs / 1000).toFixed(1) + " 秒", "err");
@@ -1616,12 +1468,12 @@
                 icon: "i-refresh",
                 iconClass: "is-accent",
                 title: "重新初始化全部凭证？",
-                desc: "覆盖当前的 WireGuard 与 MASQUE 凭证，并重新探测公共代理。",
+                desc: "覆盖当前的 WireGuard 与 MASQUE 凭证。",
                 impactTitle: "影响范围",
                 impact: [
                     { text: "WireGuard 与 MASQUE 凭证将被覆盖", icon: "i-key", tone: "is-danger" },
                     { text: "已导入的客户端需要重新拉取订阅", icon: "i-refresh", tone: "is-accent" },
-                    { text: "流程约需 20–60 秒，取决于公共代理质量", icon: "i-clock", tone: "" }
+                    { text: "流程约需 10–40 秒，取决于注册服务响应速度", icon: "i-clock", tone: "" }
                 ],
                 confirmText: "开始重新初始化",
                 confirmClass: "btn-primary",
@@ -1638,12 +1490,12 @@
                 icon: "i-zap",
                 iconClass: "is-accent",
                 title: "开始初始化注册？",
-                desc: "将自动获取候选代理、逐条探测可用代理，并依次注册 WireGuard 与 MASQUE 凭证。",
+                desc: "将依次注册 WireGuard 与 MASQUE 凭证，注册请求会自动选择可用的注册服务。",
                 impactTitle: "流程说明",
                 impact: [
-                    { text: "自动探测公共代理，最多检查 " + PROXY_SCAN_LIMIT + " 个候选", icon: "i-nodes", tone: "is-accent" },
+                    { text: "注册请求会自动切换可用通道，失败时自动重试", icon: "i-nodes", tone: "is-accent" },
                     { text: "注册 " + stages.length + " 个凭证，完成后生成订阅链接", icon: "i-shield", tone: "is-accent" },
-                    { text: "通常需要 20–60 秒，页面会分步显示进度", icon: "i-clock", tone: "" }
+                    { text: "通常需要 10–40 秒，页面会分步显示进度", icon: "i-clock", tone: "" }
                 ],
                 confirmText: "开始初始化",
                 confirmClass: "btn-primary",

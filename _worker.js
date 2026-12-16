@@ -7,18 +7,14 @@
  *      登录时用常数时间比较 md5(输入密码 + host + ua)，命中即下发 HttpOnly Cookie。
  *   3. 订阅 token 与管理员会话标记解耦：/sub?token=... 只要 token 对就出配置，
  *      因此 token 可以单独重置（旧链接立即失效）。
- *   4. 注册 WARP 凭证：先直连 fetch 走版本降级链，全被 1015 限流后改走
- *      cloudflare:sockets + 公共代理（SOCKS5 / HTTP CONNECT）+ 手写 TLS 1.3。
+ *   4. 注册 WARP 凭证：每次随机打乱注册入口的尝试顺序，
+ *      先试第一个入口，失败就换另一个；入口内部再走版本降级链，全程 fetch 直连。
+ *      入口地址属内部实现细节，任何错误文案、注释与日志都不得暴露。
  *
  * 环境绑定
  *   ADMIN            必需，管理员密码明文（一切鉴权的根基）
  *   KV               必需，KV 命名空间
  *   ADMIN_RAW_BASE   可选，管理页静态资源源地址
- *   PROXY_ATTEMPTS   可选，注册时最多尝试几个代理，默认 6
- *   PROXY_TRY_MS     可选，单个代理超时毫秒，默认 7000
- *   PROXY_BUDGET_MS  可选，单个注册请求总预算毫秒，默认 22000
- *   CHECK_CONCURRENCY 可选，代理检测默认并发，默认 12
- *   CHECK_TIMEOUT_MS  可选，代理检测单项超时毫秒，默认 8000
  *
  * 路由
  *   GET  /                    登录页（反代 raw，失败回退内置页）
@@ -27,8 +23,6 @@
  *   GET  /api/status          面板状态（自动创建订阅 token）
  *   GET  /api/subtoken        取当前订阅 token（明文）
  *   POST /api/subtoken/reset  重置订阅 token
- *   GET  /api/proxies         代理列表（注册前由面板在浏览器侧逐条探测）
- *   POST /api/check           单条代理探测（面板初始化时逐条调用，结果合并进 proxy:ok）
  *   POST /api/reg             注册 WARP 凭证
  *   GET  /api/keys            导出完整凭证（含私钥，仅管理员）
  *   GET  /sub?token=...       订阅配置
@@ -36,19 +30,27 @@
  *   GET  /admin/*             反代管理页静态资源
  * ========================================================================== */
 
-import { connect } from "cloudflare:sockets";
-
 /* ------------------------------ 1. 常量 ------------------------------ */
 
 const DEFAULT_RAW_BASE =
     "https://raw.githubusercontent.com/CMToolbox/Warp.yaml/refs/heads/main/admin";
 
-// 注册端点降级链：版本号必须与 CF-Client-Version 对应，否则直接被拒。
+// 注册入口：路径前缀与 api.cloudflareclient.com 上的版本路径一一对应。
+// 每次注册 API 调用都会先随机打乱这些入口的顺序（见 regProxyOrder），
+// 第一个入口失败就换另一个，起到分流与容错的作用。
+// 注意：这里是内部实现细节，不得出现在响应文案、注释或文档里。
+const REG_PROXIES = [
+    "https://api-cloudflareclient-com.cmliussss.net",
+    "https://api-cloudflareclient-com.cmliussss.com",
+];
+
+// 注册端点降级链：path 与 ver（CF-Client-Version）必须严格对应，否则直接被拒。
+// 每个注册入口内部按此顺序依次尝试，一个入口的全部版本都失败后才换下一个入口。
 const REG_ENDPOINTS = [
-    { base: "https://api.cloudflareclient.com/v0a4471", ver: "a-6.35-4471", ua: "WARP for Android" },
-    { base: "https://api.cloudflareclient.com/v0a2158", ver: "a-6.11-2223", ua: "okhttp/3.12.1" },
-    { base: "https://api.cloudflareclient.com/v0a1922", ver: "a-6.10-1922", ua: "okhttp/3.12.1" },
-    { base: "https://api.cloudflareclient.com/v0i1909051800", ver: "a-6.5-1909", ua: "okhttp/3.12.1" },
+    { path: "/v0a4471", ver: "a-6.35-4471", ua: "WARP for Android" },
+    { path: "/v0a2158", ver: "a-6.11-2223", ua: "okhttp/3.12.1" },
+    { path: "/v0a1922", ver: "a-6.10-1922", ua: "okhttp/3.12.1" },
+    { path: "/v0i1909051800", ver: "a-6.5-1909", ua: "okhttp/3.12.1" },
 ];
 
 // 边缘（peer）侧的固定常量
@@ -59,22 +61,10 @@ const WG_SERVER_PUBLIC_KEY = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=";
 const EDGE_PUBLIC_KEY_FALLBACK =
     "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEIaU7MToJm9NKp8YfGxR6r+/h4mcG7SxI8tsW8OR1A5tv/zCzVbCRRh2t87/kxnP6lAy0lkr7qYwu+ox+k3dr6w==";
 
-const API_HOST = "api.cloudflareclient.com";
-const CHECK_HTTP_HOST = "cp.cloudflare.com";
-const CLIENT_VERSION = "a-6.35-4471";
-const USER_AGENT = "WARP for Android";
-
-// 公共代理源（形状：[{ip, port, protocol}]）
-const PROXY_SRC = [
-    "https://raw.githubusercontent.com/EDT-Pages/Proxy-List/refs/heads/main/data/socks5.json",
-    "https://raw.githubusercontent.com/EDT-Pages/Proxy-List/refs/heads/main/data/http.json",
-];
-
 // KV 键名（全项目统一，勿改）
 const KV_WG = "warp:wg:v1";
 const KV_MASQUE = "warp:masque:v1";
 const KV_SUB_TOKEN = "auth:subToken";
-const KV_PROXY_OK = "proxy:ok";
 const KV_AUTH_FAIL = "auth:fail:";
 
 const COOKIE_NAME = "warp_auth";
@@ -170,18 +160,6 @@ const b64 = (u8) => btoa(String.fromCharCode(...u8));
 const ub64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const b64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 
-const cat = (...a) => {
-    let n = 0;
-    for (const x of a) n += x.length;
-    const o = new Uint8Array(n);
-    let i = 0;
-    for (const x of a) { o.set(x, i); i += x.length; }
-    return o;
-};
-const u8 = (v) => new Uint8Array([v]);
-const u16 = (v) => new Uint8Array([(v >> 8) & 255, v & 255]);
-const u24 = (v) => new Uint8Array([(v >> 16) & 255, (v >> 8) & 255, v & 255]);
-
 function json(data, status = 200) {
     return new Response(JSON.stringify(data), { status, headers: JSON_HEADERS });
 }
@@ -191,12 +169,6 @@ function text(body, status = 200) {
 /** 订阅类 404：不返回任何提示，避免暴露凭证状态。 */
 function subNotFound() {
     return new Response("Not Found", { status: 404, headers: TEXT_HEADERS });
-}
-
-/** 解析正整数环境变量，非法则取默认值。 */
-function num(value, dflt) {
-    const n = Number(value);
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : dflt;
 }
 
 function rawBase(env) {
@@ -214,49 +186,6 @@ function safeEqual(a, b) {
         diff |= (x.charCodeAt(i) || 0) ^ (y.charCodeAt(i) || 0);
     }
     return diff === 0;
-}
-
-function shuffle(arr) {
-    const out = arr.slice();
-    for (let i = out.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        const t = out[i]; out[i] = out[j]; out[j] = t;
-    }
-    return out;
-}
-
-/** 限制并发的批量映射；结果顺序与输入一致。 */
-async function mapLimit(items, limit, worker) {
-    const out = new Array(items.length);
-    if (!items.length) return out;
-    let cursor = 0;
-    const n = Math.max(1, Math.min(Math.floor(limit) || 1, items.length));
-    const runners = [];
-    for (let i = 0; i < n; i++) {
-        runners.push((async () => {
-            for (; ;) {
-                const cur = cursor++;
-                if (cur >= items.length) return;
-                out[cur] = await worker(items[cur], cur);
-            }
-        })());
-    }
-    await Promise.all(runners);
-    return out;
-}
-
-/** Promise 超时包装；超时前调用 onTimeout 做资源清理。 */
-function withTimeout(promise, ms, onTimeout) {
-    let timer = 0;
-    const guard = new Promise((_resolve, reject) => {
-        timer = setTimeout(() => {
-            try { if (onTimeout) onTimeout(); } catch { /* 清理失败忽略 */ }
-            reject(new Error(`超时（${ms}ms）`));
-        }, ms);
-    });
-    return Promise.race([promise, guard]).finally(() => {
-        try { clearTimeout(timer); } catch { /* 忽略 */ }
-    });
 }
 
 async function kvJson(env, key) {
@@ -420,490 +349,8 @@ function maskId(id) {
 }
 
 /* ============================================================================
- * 6. 代理地址解析（支持 scheme://[user:pass@]host:port，IPv6 需方括号）
+ * 6. X25519 / P-256 密钥对
  * ========================================================================== */
-
-const BASE64_AUTH_RE = /^(?:[A-Z0-9+/]{4})*(?:[A-Z0-9+/]{2}==|[A-Z0-9+/]{3}=)?$/i;
-
-function safeDecode(value) {
-    try { return decodeURIComponent(value); } catch { return value; }
-}
-
-/**
- * 解析代理链接。
- * @param {string} input 形如 socks5://user:pass@1.2.3.4:1080 或 http://[2001:db8::1]:8080
- * @returns {{type: string, host: string, port: number, username: (string|null), password: (string|null)}}
- */
-function parseProxyAddress(input) {
-    const raw = String(input === null || input === undefined ? "" : input).trim();
-    if (!raw) throw new Error("代理地址为空");
-    let body = raw.split("#")[0].trim();
-
-    let type = "http";
-    const m = body.match(/^(socks5h|socks5|socks4|https|http):\/\//i);
-    if (m) {
-        type = /^socks/i.test(m[1]) ? "socks5" : "http";
-        body = body.slice(m[0].length);
-    }
-    body = body.replace(/\/+$/, "");
-    if (!body) throw new Error("代理地址缺少主机部分");
-
-    const defaultPort = type === "socks5" ? 1080 : 8080;
-
-    const at = body.lastIndexOf("@");
-    let authPart = "";
-    let hostPart = body;
-    if (at !== -1) {
-        authPart = body.slice(0, at);
-        hostPart = body.slice(at + 1);
-    }
-
-    let username = null;
-    let password = null;
-    if (authPart) {
-        let a = authPart.replace(/%3D/gi, "=");
-        if (!a.includes(":") && BASE64_AUTH_RE.test(a)) {
-            try { a = atob(a); } catch { /* 保留原值 */ }
-        }
-        const ci = a.indexOf(":");
-        if (ci === -1) throw new Error("代理认证需为 username:password 形式");
-        username = safeDecode(a.slice(0, ci));
-        password = safeDecode(a.slice(ci + 1));
-    }
-
-    let host = hostPart.trim();
-    let port = defaultPort;
-    if (host.startsWith("[")) {
-        const close = host.indexOf("]");
-        if (close === -1) throw new Error("IPv6 地址缺少右方括号");
-        const inner = host.slice(1, close);
-        const tail = host.slice(close + 1);
-        host = inner;
-        if (tail.startsWith(":")) {
-            const digits = tail.slice(1).replace(/[^\d]/g, "");
-            port = digits === "" ? defaultPort : Number(digits);
-        }
-    } else {
-        const colonCount = (host.match(/:/g) || []).length;
-        if (colonCount === 1) {
-            const sep = host.lastIndexOf(":");
-            const digits = host.slice(sep + 1).replace(/[^\d]/g, "");
-            host = host.slice(0, sep);
-            port = digits === "" ? defaultPort : Number(digits);
-        } else if (colonCount > 1) {
-            throw new Error("IPv6 地址必须用方括号包裹，例如 [2001:db8::1]:1080");
-        }
-    }
-
-    host = safeDecode(host.trim());
-    if (!host) throw new Error("缺少代理主机名");
-    if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        throw new Error("端口必须是 1-65535 之间的整数");
-    }
-    return { type, host, port, username, password };
-}
-
-/** 归一化为展示链接。 */
-function formatProxyLink(p) {
-    const auth = p.username !== null && p.username !== undefined
-        ? `${encodeURIComponent(p.username)}:${encodeURIComponent(p.password === null || p.password === undefined ? "" : p.password)}@`
-        : "";
-    const host = p.host.includes(":") ? `[${p.host}]` : p.host;
-    return `${p.type}://${auth}${host}:${p.port}`;
-}
-
-/** 把前端上送的代理链接数组解析成候选池；非法项静默跳过。 */
-function parseCandidates(arr) {
-    if (!Array.isArray(arr)) return [];
-    const out = [];
-    const seen = new Set();
-    for (const raw of arr) {
-        try {
-            const p = parseProxyAddress(raw);
-            const key = `${p.type}/${p.host}:${p.port}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            out.push({ kind: p.type, host: p.host, port: p.port, username: p.username, password: p.password });
-        } catch { /* 跳过非法项 */ }
-    }
-    return out;
-}
-
-/* ============================================================================
- * 7. 传输层：cloudflare:sockets 包装 + 代理隧道 + 手写 TLS 1.3
- * ==========================================================================
- * 为什么必须自己实现 TLS：
- *   api.cloudflareclient.com 只接受 SNI = api.cloudflareclient.com。实测：
- *     SNI 正确 -> 400/200；不发 SNI -> handshake_failure；SNI=代理 IP -> handshake_failure。
- *   而 connect() 的 hostname 同时决定 DNS 与 SNI，只能填代理地址；
- *   socket.startTls() 没有 SNI 可调，必然失败。所以这里自建最小 TLS 1.3 客户端。
- *   只支持 TLS_AES_128_GCM_SHA256，跳过证书校验（仅用于注册，不承载业务数据）。
- * ========================================================================== */
-
-const CRLF2 = new Uint8Array([13, 10, 13, 10]);
-
-function indexOfBytes(hay, needle) {
-    outer:
-    for (let i = 0; i + needle.length <= hay.length; i++) {
-        for (let j = 0; j < needle.length; j++) {
-            if (hay[i + j] !== needle[j]) continue outer;
-        }
-        return i;
-    }
-    return -1;
-}
-
-const latin1 = (b) => String.fromCharCode.apply(null, b.slice(0, 200));
-
-/** 把 connect() 返回的 Socket 包成 read/write 传输层。 */
-function sockTransport(sock) {
-    const reader = sock.readable.getReader();
-    const writer = sock.writable.getWriter();
-    let buf = new Uint8Array(0);
-    let dead = false;
-    const pull = async () => {
-        if (dead) throw new Error("socket 已关闭");
-        const r = await reader.read();
-        if (r.done) { dead = true; throw new Error("socket 已关闭"); }
-        buf = cat(buf, r.value);
-    };
-    return {
-        take(n) {
-            const o = buf.slice(0, n);
-            buf = buf.slice(n);
-            return o;
-        },
-        async read(n) {
-            while (buf.length < n) await pull();
-            return this.take(n);
-        },
-        async readUntil(sep, max = 8192) {
-            for (; ;) {
-                const i = indexOfBytes(buf, sep);
-                if (i >= 0) return this.take(i + sep.length);
-                if (buf.length > max) throw new Error("响应头过长");
-                await pull();
-            }
-        },
-        write(b) { return writer.write(b); },
-        // 断开时用 abort/cancel：close() 在流已出错时会抛 ERR_INVALID_STATE
-        close() {
-            try { reader.cancel().catch(() => { }); } catch { /* 忽略 */ }
-            try { writer.abort().catch(() => { }); } catch { /* 忽略 */ }
-            try { sock.close(); } catch { /* 忽略 */ }
-        },
-    };
-}
-
-async function httpTunnel(t, host, port, username, password) {
-    let head = `CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n`;
-    if (username !== null && username !== undefined) {
-        const raw = `${username}:${password === null || password === undefined ? "" : password}`;
-        head += `Proxy-Authorization: Basic ${btoa(raw)}\r\n`;
-    }
-    await t.write(te.encode(head + "\r\n"));
-    const res = await t.readUntil(CRLF2);
-    const line = latin1(res).split("\r\n")[0];
-    if (!/^HTTP\/1\.[01]\s+2\d\d/.test(line)) {
-        throw new Error("代理拒绝 CONNECT：" + line.slice(0, 60));
-    }
-}
-
-async function socks5Tunnel(t, host, port, username, password) {
-    const wantsAuth = username !== null && username !== undefined;
-    await t.write(wantsAuth ? new Uint8Array([5, 2, 0, 2]) : new Uint8Array([5, 1, 0]));
-    const greet = await t.read(2);
-    if (greet[0] !== 5) throw new Error("SOCKS5 协商响应非法");
-    if (greet[1] === 2) {
-        if (!wantsAuth) throw new Error("SOCKS5 要求用户名密码认证");
-        const u = te.encode(String(username));
-        const p = te.encode(String(password === null || password === undefined ? "" : password));
-        if (u.length > 255 || p.length > 255) throw new Error("SOCKS5 用户名或密码过长");
-        const msg = new Uint8Array(3 + u.length + p.length);
-        msg[0] = 1;
-        msg[1] = u.length;
-        msg.set(u, 2);
-        msg[2 + u.length] = p.length;
-        msg.set(p, 3 + u.length);
-        await t.write(msg);
-        const r = await t.read(2);
-        if (r[1] !== 0) throw new Error("SOCKS5 用户名密码认证被拒绝");
-    } else if (greet[1] !== 0) {
-        throw new Error("SOCKS5 不支持的认证方式 " + greet[1]);
-    }
-
-    const h = te.encode(host);
-    await t.write(cat(u8(5), u8(1), u8(0), u8(3), u8(h.length), h, u16(port)));
-    const head = await t.read(4);
-    if (head[1] !== 0) throw new Error("SOCKS5 连接失败 rep=" + head[1]);
-    const atyp = head[3];
-    if (atyp === 1) await t.read(6);
-    else if (atyp === 4) await t.read(18);
-    else {
-        const l = await t.read(1);
-        await t.read(l[0] + 2);
-    }
-}
-
-/** 在已建立的 TCP 连接上打隧道到 host:port。 */
-async function openTunnel(t, proxy, host, port) {
-    if (proxy.kind === "socks5" || proxy.type === "socks5") {
-        await socks5Tunnel(t, host, port, proxy.username, proxy.password);
-    } else {
-        await httpTunnel(t, host, port, proxy.username, proxy.password);
-    }
-}
-
-/* --------------------- 7.1 TLS 1.3（最小实现） --------------------- */
-
-async function hmacH(k, d) {
-    const K = await crypto.subtle.importKey("raw", k, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    return new Uint8Array(await crypto.subtle.sign("HMAC", K, d));
-}
-const sha256H = async (d) => new Uint8Array(await crypto.subtle.digest("SHA-256", d));
-const hkdfExtract = (salt, ikm) => hmacH(salt.length ? salt : new Uint8Array(32), ikm);
-async function hkdfExpand(prk, info, len) {
-    let t = new Uint8Array(0);
-    let o = new Uint8Array(0);
-    let i = 1;
-    while (o.length < len) {
-        t = await hmacH(prk, cat(t, info, u8(i)));
-        o = cat(o, t);
-        i++;
-    }
-    return o.slice(0, len);
-}
-async function tlsExpandLabel(sec, lbl, ctx, len) {
-    const L = te.encode("tls13 " + lbl);
-    return hkdfExpand(sec, cat(u16(len), u8(L.length), L, u8(ctx.length), ctx), len);
-}
-const tlsDerive = (sec, lbl, th) => tlsExpandLabel(sec, lbl, th, 32);
-const tlsRecord = (type, p) => cat(u8(type), u8(3), u8(3), u16(p.length), p);
-const seqInc = (s) => {
-    const n = s.slice();
-    for (let i = n.length - 1; i >= 0; i--) {
-        n[i]++;
-        if (n[i] !== 0) break;
-    }
-    return n;
-};
-const nonceXor = (iv, s) => {
-    const n = iv.slice();
-    for (let i = 0; i < 8; i++) n[iv.length - 8 + i] ^= s[i];
-    return n;
-};
-async function gcmEnc(k, iv, s, aad, pt) {
-    const K = await crypto.subtle.importKey("raw", k, "AES-GCM", false, ["encrypt"]);
-    return new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonceXor(iv, s), additionalData: aad }, K, pt));
-}
-async function gcmDec(k, iv, s, aad, ct) {
-    const K = await crypto.subtle.importKey("raw", k, "AES-GCM", false, ["decrypt"]);
-    return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonceXor(iv, s), additionalData: aad }, K, ct));
-}
-
-async function tlsReadRecord(t) {
-    const h = await t.read(5);
-    const len = (h[3] << 8) | h[4];
-    return { type: h[0], payload: len ? await t.read(len) : new Uint8Array(0) };
-}
-
-/**
- * 在已打通的明文隧道上完成 TLS 1.3 握手，返回可读写明文的会话。
- * @param {object} t sockTransport 传输层
- * @param {string} serverName SNI
- * @param {{priv: Uint8Array, pub: Uint8Array}} kp 复用的临时 X25519 密钥（省一半开销）
- */
-async function tls13Handshake(t, serverName, kp) {
-    const cPriv = kp.priv;
-    const cPub = kp.pub;
-    const random = crypto.getRandomValues(new Uint8Array(32));
-    const sid = crypto.getRandomValues(new Uint8Array(32));
-    const sn = te.encode(serverName);
-    const SIG = [0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601];
-    const sig = cat(u16(SIG.length * 2), ...SIG.map((x) => u16(x)));
-    const ext = cat(
-        u16(0), u16(sn.length + 5), u16(sn.length + 3), u8(0), u16(sn.length), sn,   // server_name
-        u16(11), u16(2), u8(1), u8(0),                                               // ec_point_formats
-        u16(10), u16(4), u16(2), u16(29),                                            // supported_groups: x25519
-        u16(13), u16(sig.length), sig,                                               // signature_algorithms
-        u16(50), u16(sig.length), sig,                                               // signature_algorithms_cert
-        u16(43), u16(3), u8(2), u16(0x0304),                                         // supported_versions
-        u16(35), u16(0),                                                             // session_ticket
-        u16(51), u16(38), u16(36), u16(29), u16(32), cPub                            // key_share: x25519
-    );
-    const SUITES = [0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xcca9, 0xcca8];
-    const body = cat(u16(0x0303), random, u8(32), sid, u16(SUITES.length * 2),
-        ...SUITES.map((x) => u16(x)), u8(1), u8(0), u16(ext.length), ext);
-    const ch = cat(u8(1), u24(body.length), body);
-    await t.write(tlsRecord(22, ch));
-
-    let tr = ch;
-    let sc = new Uint8Array(8);
-    let ss = new Uint8Array(8);
-
-    let sh = null;
-    for (; ;) {
-        const r = await tlsReadRecord(t);
-        if (r.type === 22) { sh = r.payload; break; }
-        if (r.type === 20) continue;
-        if (r.type === 21) throw new Error("TLS alert " + r.payload[1]);
-        throw new Error("意外记录类型 " + r.type);
-    }
-    tr = cat(tr, sh);
-
-    let i = 6 + 32;
-    const sidLen = sh[i];
-    i += 1 + sidLen;
-    const cipher = (sh[i] << 8) | sh[i + 1];
-    i += 3;
-    const et = (sh[i] << 8) | sh[i + 1];
-    i += 2;
-    const end = i + et;
-    let ks = null;
-    while (i + 4 <= end) {
-        const ty = (sh[i] << 8) | sh[i + 1];
-        const l = (sh[i + 2] << 8) | sh[i + 3];
-        const d = sh.slice(i + 4, i + 4 + l);
-        if (ty === 51) ks = d.slice(4);
-        i += 4 + l;
-    }
-    if (cipher !== 0x1301) throw new Error("对端选的不是 AES_128_GCM_SHA256：" + cipher.toString(16));
-    if (!ks) throw new Error("服务端未给 x25519 key_share");
-
-    const shared = x25519(cPriv, b2n(ks));
-    const th0 = await sha256H(tr);
-    const hi = await hkdfExtract(new Uint8Array(0), new Uint8Array(32));
-    const dv = await tlsDerive(hi, "derived", await sha256H(new Uint8Array(0)));
-    const hs = await hkdfExtract(dv, shared);
-    const cHs = await tlsDerive(hs, "c hs traffic", th0);
-    const sHs = await tlsDerive(hs, "s hs traffic", th0);
-    const E = new Uint8Array(0);
-    const cK = await tlsExpandLabel(cHs, "key", E, 16);
-    const cI = await tlsExpandLabel(cHs, "iv", E, 12);
-    const sK = await tlsExpandLabel(sHs, "key", E, 16);
-    const sI = await tlsExpandLabel(sHs, "iv", E, 12);
-    const cF = await tlsExpandLabel(cHs, "finished", E, 32);
-
-    let buf = new Uint8Array(0);
-    let fin = false;
-    while (!fin) {
-        const r = await tlsReadRecord(t);
-        if (r.type === 20) continue;
-        if (r.type === 21) throw new Error("TLS alert " + r.payload[1]);
-        if (r.type !== 23) throw new Error("握手期意外记录 " + r.type);
-        const aad = cat(u8(23), u8(3), u8(3), u16(r.payload.length));
-        let pt = await gcmDec(sK, sI, ss, aad, r.payload);
-        ss = seqInc(ss);
-        const inner = pt[pt.length - 1];
-        pt = pt.slice(0, pt.length - 1);
-        if (inner !== 22) throw new Error("内层类型 " + inner);
-        buf = cat(buf, pt);
-        let j = 0;
-        while (j + 4 <= buf.length) {
-            const l = (buf[j + 1] << 16) | (buf[j + 2] << 8) | buf[j + 3];
-            if (j + 4 + l > buf.length) break;
-            const m = buf.slice(j, j + 4 + l);
-            tr = cat(tr, m);
-            if (m[0] === 20) fin = true;
-            j += 4 + l;
-        }
-        buf = buf.slice(j);
-    }
-
-    const thAll = await sha256H(tr);
-    const vf = await hmacH(cF, thAll);
-    const finMsg = cat(u8(20), u24(32), vf);
-    await t.write(tlsRecord(20, u8(1)));                        // 兼容性 CCS
-    const fp = cat(finMsg, u8(22));
-    const fc = await gcmEnc(cK, cI, sc, cat(u8(23), u8(3), u8(3), u16(fp.length + 16)), fp);
-    sc = seqInc(sc);
-    await t.write(tlsRecord(23, fc));
-
-    const thAp = await sha256H(tr);                             // ClientHello..server Finished
-    const dv2 = await tlsDerive(hs, "derived", await sha256H(new Uint8Array(0)));
-    const ms = await hkdfExtract(dv2, new Uint8Array(32));
-    const cAp = await tlsDerive(ms, "c ap traffic", thAp);
-    const sAp = await tlsDerive(ms, "s ap traffic", thAp);
-    const cAK = await tlsExpandLabel(cAp, "key", E, 16);
-    const cAI = await tlsExpandLabel(cAp, "iv", E, 12);
-    const sAK = await tlsExpandLabel(sAp, "key", E, 16);
-    const sAI = await tlsExpandLabel(sAp, "iv", E, 12);
-    sc = new Uint8Array(8);                                     // 换密钥 -> 序列号归零
-    ss = new Uint8Array(8);
-
-    return {
-        async write(pt) {
-            const inner = cat(pt, u8(23));
-            const aad = cat(u8(23), u8(3), u8(3), u16(inner.length + 16));
-            const ct = await gcmEnc(cAK, cAI, sc, aad, inner);
-            sc = seqInc(sc);
-            return t.write(tlsRecord(23, ct));
-        },
-        async read() {
-            for (; ;) {
-                const r = await tlsReadRecord(t);
-                if (r.type === 21) return { type: 21, data: r.payload };
-                if (r.type !== 23) continue;
-                const pt = await gcmDec(sAK, sAI, ss, cat(u8(23), u8(3), u8(3), u16(r.payload.length)), r.payload);
-                ss = seqInc(ss);
-                return { type: 23, data: pt.slice(0, pt.length - 1) };
-            }
-        },
-    };
-}
-
-/* --------------------- 7.2 HTTP/1.1 响应解析 --------------------- */
-
-function dechunk(p) {
-    let o = "";
-    let i = 0;
-    for (; ;) {
-        const e = p.indexOf("\r\n", i);
-        if (e < 0) break;
-        const n = parseInt(p.slice(i, e).trim(), 16);
-        if (!n || Number.isNaN(n)) break;
-        o += p.slice(e + 2, e + 2 + n);
-        i = e + 2 + n + 2;
-    }
-    return o;
-}
-
-function parseHttpResp(raw) {
-    const k = raw.indexOf("\r\n\r\n");
-    if (k < 0) return { status: 0, body: raw };
-    const head = raw.slice(0, k);
-    let body = raw.slice(k + 4);
-    if (head.toLowerCase().includes("chunked")) body = dechunk(body);
-    const m = head.match(/^HTTP\/1\.[01] (\d+)/);
-    return { status: m ? Number(m[1]) : 0, body };
-}
-
-async function tlsHttpRequest(sess, path, method, headers, bodyStr) {
-    let req = `${method} ${path} HTTP/1.1\r\nHost: ${API_HOST}\r\nconnection: close\r\n`;
-    for (const k of Object.keys(headers)) req += `${k}: ${headers[k]}\r\n`;
-    if (bodyStr !== null && bodyStr !== undefined) {
-        req += `content-length: ${te.encode(bodyStr).length}\r\n`;
-    }
-    req += "\r\n";
-    const parts = [te.encode(req)];
-    if (bodyStr !== null && bodyStr !== undefined) parts.push(te.encode(bodyStr));
-    await sess.write(cat(...parts));
-
-    const chunks = [];
-    let total = 0;
-    for (; ;) {
-        try {
-            const r = await sess.read();
-            if (r.type !== 23) break;
-            chunks.push(r.data);
-            total += r.data.length;
-            if (total > (1 << 20)) break;
-        } catch { break; }
-    }
-    return parseHttpResp(new TextDecoder().decode(cat(...chunks)));
-}
-
-/* ------------------- 7.3 X25519 / P-256 密钥对 ------------------- */
 
 const P25519 = (2n ** 255n) - 19n;
 const A24 = 121665n;
@@ -1007,330 +454,7 @@ function pemToB64Der(pem) {
 }
 
 /* ============================================================================
- * 8. 代理池（源拉取 + 已知可用优先）
- * ========================================================================== */
-
-function proxyEntryKey(e) {
-    const kind = e && (e.kind || e.type) ? (e.kind || e.type) : "http";
-    return `${kind}/${e.host}:${e.port}`;
-}
-
-/**
- * 把公共源返回的原始条目（[{ip, port, protocol}]）归一化成代理链接数组。
- * 缺 ip 或端口越界的条目直接丢弃；IPv6 用方括号包裹。
- * @param {unknown} arr 公共源 JSON
- * @returns {string[]} 形如 socks5://1.2.3.4:1080 / http://[2001:db8::1]:8080
- */
-function linksFromSourceEntries(arr) {
-    if (!Array.isArray(arr)) return [];
-    const out = [];
-    for (const p of arr) {
-        if (!p || !p.ip) continue;
-        const port = Number(p.port);
-        if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
-        const host = String(p.ip).trim();
-        if (!host) continue;
-        const kind = p.protocol === "socks5" ? "socks5" : "http";
-        const shown = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-        out.push(`${kind}://${shown}:${port}`);
-    }
-    return out;
-}
-
-/** 按 type://host:port 去重，保持首次出现的顺序。 */
-function uniqueLinks(links) {
-    const seen = new Set();
-    const out = [];
-    for (const link of links) {
-        const key = String(link);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(key);
-    }
-    return out;
-}
-
-/**
- * 拉取单个公共代理源。
- * @param {string} url 源地址
- * @returns {Promise<{url: string, links: string[]}>} 失败时抛错，由调用方决定是否降级
- */
-async function fetchOneProxySource(url) {
-    const r = await fetch(url, { headers: { "user-agent": "curl/8" } });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const arr = await r.json();
-    if (!Array.isArray(arr)) throw new Error("响应不是数组");
-    return { url, links: linksFromSourceEntries(arr) };
-}
-
-/**
- * 并行拉取全部公共源（Promise.allSettled，共 PROXY_SRC.length 条子请求）。
- * 只保留成功的源；两个都失败时 sources 为空数组。
- * @returns {Promise<{sources: string[], links: string[]}>}
- */
-async function loadProxySources() {
-    const settled = await Promise.allSettled(PROXY_SRC.map((u) => fetchOneProxySource(u)));
-    const sources = [];
-    const links = [];
-    for (const item of settled) {
-        if (!item || item.status !== "fulfilled" || !item.value) continue;
-        sources.push(item.value.url);
-        for (const link of item.value.links) links.push(link);
-    }
-    return { sources, links };
-}
-
-/** 拉取两个公共源并随机打散，返回 [{kind, host, port}]。 */
-async function proxyPool(env) {
-    const list = [];
-    const seen = new Set();
-    for (const u of PROXY_SRC) {
-        try {
-            const r = await fetch(u, { headers: { "user-agent": "curl/8" } });
-            if (!r.ok) continue;
-            const arr = await r.json();
-            if (!Array.isArray(arr)) continue;
-            for (const p of arr) {
-                if (!p || !p.ip) continue;
-                const port = Number(p.port);
-                if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
-                const kind = p.protocol === "socks5" ? "socks5" : "http";
-                const key = `${kind}/${p.ip}:${port}`;
-                if (seen.has(key)) continue;
-                seen.add(key);
-                list.push({ kind, host: String(p.ip), port });
-            }
-        } catch { /* 单个源失败不影响另一个 */ }
-    }
-    return shuffle(list);
-}
-
-/** 把 KV proxy:ok 的已知可用项排到最前，其余按 http / socks5 分桶打散。 */
-async function orderCandidates(env, pool) {
-    const known = await kvJson(env, KV_PROXY_OK);
-    const msMap = new Map();
-    for (const e of (known && Array.isArray(known.list) ? known.list : [])) {
-        if (!e || !e.host || !e.port) continue;
-        msMap.set(proxyEntryKey(e), Number(e.ms) || 0);
-    }
-    const hit = [];
-    const restHttp = [];
-    const restSocks = [];
-    for (const p of pool) {
-        const key = `${p.kind}/${p.host}:${p.port}`;
-        if (msMap.has(key)) hit.push(p);
-        else if (p.kind === "http") restHttp.push(p);
-        else restSocks.push(p);
-    }
-    hit.sort((a, b) => msMap.get(`${a.kind}/${a.host}:${a.port}`) - msMap.get(`${b.kind}/${b.host}:${b.port}`));
-    return [...hit, ...shuffle(restHttp), ...shuffle(restSocks)];
-}
-
-async function rememberGoodProxy(env, entry) {
-    const known = await kvJson(env, KV_PROXY_OK);
-    const prev = known && Array.isArray(known.list) ? known.list : [];
-    const key = proxyEntryKey(entry);
-    const next = [entry, ...prev.filter((e) => proxyEntryKey(e) !== key)].slice(0, 40);
-    await kvPutJson(env, KV_PROXY_OK, { ts: Date.now(), list: next });
-}
-
-/* ============================================================================
- * 9. 代理列表 / 代理检测（GET /api/proxies、POST /api/check）
- * ==========================================================================
- * 为什么探测放在浏览器侧：
- *   Worker 单次调用最多 50 条子请求，一次注册本身就要占用若干条（直连降级链 +
- *   隧道）。若在 Worker 内一次扫几十个代理再注册，配额会被探测吃光，注册必然失败。
- *   因此 /api/proxies 只负责取列表（2 条子请求），面板在浏览器里逐条调 /api/check
- *   （每次 1 条子请求），凑够几条可用代理后整批交给 /api/reg。
- * ========================================================================== */
-
-/** 拉取两个公共源并转成链接字符串数组（去重；供 /api/check 的 src 模式复用）。 */
-async function fetchSourceLinks() {
-    const { links } = await loadProxySources();
-    return uniqueLinks(links);
-}
-
-/**
- * GET /api/proxies：取公共源代理列表（注册前由面板在浏览器侧逐条探测）。
- * 参数：limit（默认 400，钳制 1..2000）、shuffle（默认 1，值 0 则不打散）。
- */
-async function handleProxies(env, url) {
-    const limit = Math.min(Math.max(1, num(url.searchParams.get("limit"), 400)), 2000);
-    const shuffleParam = url.searchParams.get("shuffle");
-    const wantShuffle = !(shuffleParam !== null && String(shuffleParam).trim() === "0");
-
-    const { sources, links } = await loadProxySources();
-    if (!sources.length) return json({ ok: false, error: "代理源不可用" }, 502);
-
-    const unique = uniqueLinks(links);
-    const ordered = wantShuffle ? shuffle(unique) : unique;
-    const list = ordered.slice(0, limit);
-    return json({
-        ok: true,
-        total: unique.length,
-        returned: list.length,
-        sources,
-        list,
-    });
-}
-
-/**
- * 检测单个代理。
- * @param {string} link 代理链接
- * @param {"connect"|"http"|"both"} mode 检测模式
- * @param {number} timeoutMs 单项超时
- */
-async function checkOne(link, mode, timeoutMs) {
-    const started = Date.now();
-    const base = { link: String(link), type: "", host: "", port: 0, ok: false, ms: 0 };
-
-    let proxy = null;
-    try {
-        proxy = parseProxyAddress(link);
-        base.type = proxy.type;
-        base.host = proxy.host;
-        base.port = proxy.port;
-        base.link = formatProxyLink(proxy);
-    } catch (e) {
-        base.error = errText(e);
-        base.ms = Date.now() - started;
-        return base;
-    }
-
-    /** 一次独立的 TCP 连接 + 隧道；kind=connect 只握手，kind=http 走明文端到端。 */
-    const runStage = async (kind) => {
-        let sock = null;
-        let tr = null;
-        try {
-            const task = (async () => {
-                sock = connect({ hostname: proxy.host, port: proxy.port });
-                tr = sockTransport(sock);
-                if (kind === "connect") {
-                    await openTunnel(tr, proxy, API_HOST, 443);
-                    return;
-                }
-                await openTunnel(tr, proxy, CHECK_HTTP_HOST, 80);
-                await tr.write(te.encode(
-                    `GET /generate_204 HTTP/1.1\r\nHost: ${CHECK_HTTP_HOST}\r\nConnection: close\r\n\r\n`));
-                const head = await tr.readUntil(CRLF2, 4096);
-                const line = latin1(head).split("\r\n")[0];
-                const m = line.match(/^HTTP\/1\.[01]\s+(\d{3})/);
-                if (!m) throw new Error("代理回包不是 HTTP 响应");
-                const code = Number(m[1]);
-                if (code === 200 || code === 204 || code === 301 || code === 302) return;
-                throw new Error(`HTTP 状态码 ${code}`);
-            })();
-            await withTimeout(task, timeoutMs, () => { try { if (tr) tr.close(); } catch { /* 忽略 */ } });
-        } finally {
-            try { if (tr) tr.close(); } catch { /* 忽略 */ }
-            try { if (sock) sock.close(); } catch { /* 忽略 */ }
-        }
-    };
-
-    const wantConnect = mode !== "http";
-    const wantHttp = mode !== "connect";
-    const errs = [];
-    let ok = true;
-
-    if (wantConnect) {
-        try { await runStage("connect"); } catch (e) { ok = false; errs.push(`connect: ${errText(e)}`); }
-    }
-    if (ok && wantHttp) {
-        try { await runStage("http"); } catch (e) { ok = false; errs.push(`http: ${errText(e)}`); }
-    }
-
-    base.ms = Date.now() - started;
-    base.ok = ok;
-    if (!ok) base.error = errs.join("；") || "检测失败";
-    return base;
-}
-
-async function handleCheck(env, request) {
-    let payload = {};
-    try { payload = await request.json(); } catch { payload = {}; }
-    if (!payload || typeof payload !== "object") payload = {};
-
-    const mode = payload.mode === "http" || payload.mode === "both" ? payload.mode : "connect";
-    const limit = Math.min(Math.max(1, num(payload.limit, 60)), 500);
-    const concurrency = Math.min(Math.max(1, num(payload.concurrency, num(env.CHECK_CONCURRENCY, 12))), 64);
-    const timeoutMs = Math.min(Math.max(500, num(payload.timeout, num(env.CHECK_TIMEOUT_MS, 8000))), 60000);
-
-    let items = [];
-    if (Array.isArray(payload.proxies) && payload.proxies.length) {
-        items = payload.proxies.map((x) => String(x)).filter((x) => x.trim());
-    } else if (payload.src) {
-        const links = await fetchSourceLinks();
-        items = shuffle(links).slice(0, limit);
-    }
-
-    // 去重（同一条只测一次）
-    const seen = new Set();
-    const unique = [];
-    for (const it of items) {
-        if (seen.has(it)) continue;
-        seen.add(it);
-        unique.push(it);
-    }
-
-    const results = await mapLimit(unique, concurrency, async (link) => {
-        try {
-            return await checkOne(link, mode, timeoutMs);
-        } catch (e) {
-            // 单项绝不冒泡成整体 500
-            return { link: String(link), type: "", host: "", port: 0, ok: false, ms: 0, error: errText(e) };
-        }
-    });
-
-    results.sort((a, b) => {
-        const ao = a.ok ? 0 : 1;
-        const bo = b.ok ? 0 : 1;
-        if (ao !== bo) return ao - bo;
-        if (ao === 0) return a.ms - b.ms;
-        return 0;
-    });
-
-    const passed = results.filter((r) => r.ok);
-    if (passed.length) {
-        // 合并写：面板逐条探测时每次只通过 1 条，直接覆盖会把历史可用代理全部抹掉，
-        // 因此按 host:port 合并（本次结果覆盖旧 ms），再按 ms 升序保留前 40 条。
-        const known = await kvJson(env, KV_PROXY_OK);
-        const prev = known && Array.isArray(known.list) ? known.list : [];
-        const merged = new Map();
-        for (const e of prev) {
-            if (!e || !e.host || !e.port) continue;
-            merged.set(`${e.host}:${e.port}`, {
-                type: e.type === "socks5" ? "socks5" : "http",
-                host: e.host,
-                port: Number(e.port) || 0,
-                ms: Number(e.ms) || 0,
-            });
-        }
-        for (const r of passed) {
-            merged.set(`${r.host}:${r.port}`, {
-                type: r.type === "socks5" ? "socks5" : "http",
-                host: r.host,
-                port: r.port,
-                ms: r.ms,
-            });
-        }
-        const list = [...merged.values()]
-            .sort((a, b) => a.ms - b.ms)
-            .slice(0, 40);
-        await kvPutJson(env, KV_PROXY_OK, { ts: Date.now(), list });
-    }
-
-    return json({
-        ok: true,
-        mode,
-        total: unique.length,
-        checked: results.length,
-        passed: passed.length,
-        results,
-    });
-}
-
-/* ============================================================================
- * 10. 注册 WARP 凭证
+ * 7. 注册 WARP 凭证
  * ========================================================================== */
 
 class RegError extends Error {
@@ -1361,163 +485,91 @@ function isRateLimited(status, bodyText) {
 }
 
 /**
- * 经代理完成一次 WARP API 调用。
- * @param {object} env 环境
+ * 打乱注册入口的尝试顺序（Fisher-Yates，随机源用 crypto.getRandomValues）。
+ * 每次注册 API 调用前都调用一次，避免请求总是先落在同一个入口上。
+ * @returns {string[]} 入口 base 地址数组（新数组，不改动 REG_PROXIES）
+ */
+function regProxyOrder() {
+    const out = REG_PROXIES.slice();
+    const rand = crypto.getRandomValues(new Uint32Array(out.length));
+    for (let i = out.length - 1; i > 0; i--) {
+        const j = rand[i] % (i + 1);
+        const t = out[i];
+        out[i] = out[j];
+        out[j] = t;
+    }
+    return out;
+}
+
+/**
+ * 完成一次 WARP API 调用（fetch 直连注册入口）。
+ * 尝试顺序：先随机打乱入口顺序 -> 入口内按 REG_ENDPOINTS 版本降级链依次尝试
+ * -> 一个入口全部失败后换另一个入口 -> 全部失败则抛 RegError。
+ *
+ * 失败时只抛出中性文案（不含入口地址 / 路径 / 上游响应），
+ * 具体失败明细仅用于内部判定「是否限流」，不写响应、不落日志。
  * @param {string} path 例如 "/reg"
  * @param {string} method POST / PATCH
  * @param {object|null} body 请求体对象
  * @param {string|null} token 设备 token（PATCH 时需要）
- * @param {Array<{kind:string,host:string,port:number}>} candidates 前端上送的已测代理，空则回退内置池
  * @param {{tries:number}} stats 尝试计数（供上层汇报）
- */
-async function regViaProxy(env, path, method, body, token, candidates, stats) {
-    let pool = Array.isArray(candidates) && candidates.length ? candidates.slice() : [];
-    for (const p of pool) {
-        if (!p.kind) p.kind = p.type === "socks5" ? "socks5" : "http";
-    }
-    if (!pool.length) pool = await proxyPool(env);
-    if (!pool.length) {
-        throw new RegError("NO_PROXY", "代理池为空（拉取 proxy-list 失败，且未提供候选代理）");
-    }
-
-    const ordered = await orderCandidates(env, pool);
-    const tries = Math.min(ordered.length, num(env.PROXY_ATTEMPTS, 6));
-    const perTry = num(env.PROXY_TRY_MS, 7000);
-    const budget = num(env.PROXY_BUDGET_MS, 22000);
-    const deadline = Date.now() + budget;
-
-    const bodyStr = body ? JSON.stringify(body) : null;
-    const headers = {
-        "content-type": "application/json",
-        "user-agent": USER_AGENT,
-        "cf-client-version": CLIENT_VERSION,
-    };
-    if (token) headers.authorization = `Bearer ${token}`;
-
-    // 一次请求只用一份临时 X25519 密钥（每次握手都新生成会显著吃 CPU）
-    const seed = crypto.getRandomValues(new Uint8Array(32));
-    const kp = { priv: seed, pub: x25519(seed) };
-
-    let lastErr = "";
-    for (let i = 0; i < tries; i++) {
-        if (Date.now() > deadline) { lastErr = lastErr || "总时长超限"; break; }
-        const p = ordered[i];
-        const attemptStart = Date.now();
-        let sock = null;
-        let tr = null;
-        if (stats) stats.tries += 1;
-        try {
-            const attempt = (async () => {
-                sock = connect({ hostname: p.host, port: p.port });
-                tr = sockTransport(sock);
-                await openTunnel(tr, p, API_HOST, 443);
-                const sess = await tls13Handshake(tr, API_HOST, kp);
-                return await tlsHttpRequest(sess, path, method, headers, bodyStr);
-            })();
-            const res = await withTimeout(attempt, perTry, () => { try { if (tr) tr.close(); } catch { /* 忽略 */ } });
-
-            if (res.status >= 200 && res.status < 300) {
-                let parsed = null;
-                try {
-                    parsed = JSON.parse(res.body);
-                } catch {
-                    throw new RegError("API_ERROR", `响应不是 JSON：${res.body.slice(0, 160)}`);
-                }
-                await rememberGoodProxy(env, {
-                    type: p.kind, host: p.host, port: p.port, ms: Date.now() - attemptStart,
-                });
-                return parsed;
-            }
-
-            // 能拿到 WARP 自家格式的错误体，说明请求已经到达 API —— 换代理没意义，直接抛
-            try {
-                const j = JSON.parse(res.body);
-                if (j && (j.errors || j.success !== undefined)) {
-                    throw new RegError("API_ERROR",
-                        `${method} ${path} -> HTTP ${res.status}: ${res.body.slice(0, 200)}`);
-                }
-            } catch (e) {
-                if (e instanceof RegError) throw e;
-            }
-            lastErr = `HTTP ${res.status}: ${res.body.slice(0, 120)}`;
-        } catch (e) {
-            if (e instanceof RegError) {
-                // 已到达 API 的业务错误：不再换代理
-                try { if (tr) tr.close(); } catch { /* 忽略 */ }
-                try { if (sock) sock.close(); } catch { /* 忽略 */ }
-                throw e;
-            }
-            lastErr = errText(e);
-        } finally {
-            try { if (tr) tr.close(); } catch { /* 忽略 */ }
-            try { if (sock) sock.close(); } catch { /* 忽略 */ }
-        }
-    }
-    throw new RegError("PROXY_EXHAUSTED",
-        `尝试 ${tries} 个代理未成功（预算 ${Math.round(budget / 1000)}s），最后一次：${lastErr || "无"}`);
-}
-
-/**
- * 依次尝试 REG_ENDPOINTS 直连；全被限流则改走代理隧道。
  * @returns {Promise<object>} 上游 JSON
  */
-async function regCall(env, path, method, body, token, candidates, stats) {
-    let lastText = "";
-    let lastStatus = 0;
+async function regCall(path, method, body, token, stats) {
+    const entries = regProxyOrder();
+    let attempts = 0;          // 总尝试次数（仅计数，不保留任何尝试明细）
+    let rateLimited = false;   // 是否出现过限流响应（决定上层 HTTP 状态码）
 
-    for (const ep of REG_ENDPOINTS) {
-        const headers = {
-            "Content-Type": "application/json",
-            "User-Agent": ep.ua,
-            "CF-Client-Version": ep.ver,
-        };
-        if (token) headers.Authorization = `Bearer ${token}`;
+    for (const base of entries) {
+        for (const ep of REG_ENDPOINTS) {
+            const headers = {
+                "Content-Type": "application/json",
+                "User-Agent": ep.ua,
+                "CF-Client-Version": ep.ver,
+            };
+            if (token) headers.Authorization = `Bearer ${token}`;
+            if (stats) stats.tries += 1;
+            attempts += 1;
 
-        let res;
-        let bodyText;
-        try {
-            res = await fetch(ep.base + path, {
-                method,
-                headers,
-                body: body ? JSON.stringify(body) : undefined,
-            });
-            bodyText = await res.text();
-        } catch (e) {
-            lastText = `网络错误：${errText(e)}`;
-            lastStatus = 0;
-            continue;
-        }
+            let res = null;
+            let bodyText = "";
+            try {
+                res = await fetch(base + ep.path + path, {
+                    method,
+                    headers,
+                    body: body ? JSON.stringify(body) : undefined,
+                });
+                bodyText = await res.text();
+            } catch {
+                // 网络异常通常与版本端点无关：整个入口不可用，直接换下一个入口
+                break;
+            }
 
-        if (isRateLimited(res.status, bodyText)) {
-            lastStatus = 429;
-            lastText = bodyText;
-            continue;                    // 换下一个版本端点再试
-        }
-        if (!res.ok) {
-            throw new RegError("API_ERROR",
-                `${method} ${path} -> HTTP ${res.status}: ${bodyText.slice(0, 300)}`);
-        }
-        try {
-            return JSON.parse(bodyText);
-        } catch {
-            throw new RegError("API_ERROR", `响应不是 JSON：${bodyText.slice(0, 200)}`);
+            if (isRateLimited(res.status, bodyText)) {
+                rateLimited = true;
+                continue;                        // 换下一个版本端点再试
+            }
+            if (!res.ok) {
+                continue;                        // 该版本端点不可用：换下一个版本端点
+            }
+            try {
+                return JSON.parse(bodyText);
+            } catch {
+                // 响应不是 JSON：换下一个版本端点继续尝试
+            }
         }
     }
 
-    // 直连全部被限流（Workers 共享出口被 1015 盯防）-> 改走代理隧道
-    try {
-        return await regViaProxy(env, path, method, body, token, candidates, stats);
-    } catch (e) {
-        if (e instanceof RegError && e.code === "API_ERROR") throw e;
-        throw new RegError("RATE_LIMITED",
-            `直连被限流（HTTP ${lastStatus || 429} / error code 1015），代理也没成功：${errText(e)}`);
-    }
+    throw new RegError(rateLimited ? "RATE_LIMITED" : "FAILED",
+        rateLimited
+            ? `注册服务繁忙，请稍后重试（已尝试 ${attempts} 次）`
+            : `注册服务暂时不可用，请稍后重试（已尝试 ${attempts} 次）`);
 }
 
 /** AWG 用：只做第一步，保持 tunnel_type=wireguard。 */
-async function registerWireguard(env, candidates, stats) {
+async function registerWireguard(stats) {
     const kp = newWgKeyPair();
-    const j = await regCall(env, "/reg", "POST", 第一步请求体(kp.publicKey), null, candidates, stats);
+    const j = await regCall("/reg", "POST", 第一步请求体(kp.publicKey), null, stats);
     const dev = {
         privateKey: kp.privateKey,
         publicKey: kp.publicKey,
@@ -1535,7 +587,7 @@ async function registerWireguard(env, candidates, stats) {
     };
     if (!dev.warpEnabled && dev.deviceId) {
         try {
-            await regCall(env, `/reg/${dev.deviceId}`, "PATCH", { warp_enabled: true }, dev.token, candidates, stats);
+            await regCall(`/reg/${dev.deviceId}`, "PATCH", { warp_enabled: true }, dev.token, stats);
             dev.warpEnabled = true;
         } catch { /* 保持 false，上层可见 */ }
     }
@@ -1543,16 +595,16 @@ async function registerWireguard(env, candidates, stats) {
 }
 
 /** MASQUE 用：第一步建 wireguard 设备 -> 第二步 PATCH 换成 secp256r1/masque。 */
-async function registerMasque(env, candidates, stats) {
+async function registerMasque(stats) {
     const throwaway = newWgKeyPair();
-    const j1 = await regCall(env, "/reg", "POST", 第一步请求体(throwaway.publicKey), null, candidates, stats);
+    const j1 = await regCall("/reg", "POST", 第一步请求体(throwaway.publicKey), null, stats);
 
     const kp = await newMasqueKeyPair();
-    const j2 = await regCall(env, `/reg/${j1.id}`, "PATCH", {
+    const j2 = await regCall(`/reg/${j1.id}`, "PATCH", {
         key: kp.spkiB64,
         key_type: "secp256r1",
         tunnel_type: "masque",
-    }, j1.token, candidates, stats);
+    }, j1.token, stats);
 
     const peer = (j2.config && j2.config.peers && j2.config.peers[0]) || {};
     const ep = peer.endpoint || {};
@@ -1610,18 +662,12 @@ function masqueSummary(dev) {
     };
 }
 
-const CPU_HINT = "免费版 Worker CPU 只有 10ms，一次注册要完成 X25519 握手与 TLS 1.3 握手，"
-    + "容易触发 1102 exceeded CPU；建议升级付费版（30s CPU），或用 stage 分段（先 wg 再 masque）降低单次开销；"
-    + "面板初始化时会自动探测可用代理（浏览器侧逐条调 /api/check，不占 Worker 子请求配额），"
-    + "也可手工 GET /api/proxies 取列表后逐条调 /api/check，再把结果作为 proxies 传给 /api/reg。";
-
 async function handleReg(env, request) {
     let payload = {};
     try { payload = await request.json(); } catch { payload = {}; }
     if (!payload || typeof payload !== "object") payload = {};
 
     const stage = payload.stage === "wg" || payload.stage === "masque" ? payload.stage : "all";
-    const candidates = parseCandidates(payload.proxies);
     const started = Date.now();
     const stats = { tries: 0 };
     const errors = [];
@@ -1632,7 +678,7 @@ async function handleReg(env, request) {
     const runWg = async () => {
         try {
             const dev = await dedupe("wg", async () => {
-                const d = await registerWireguard(env, candidates, stats);
+                const d = await registerWireguard(stats);
                 await kvPutJson(env, KV_WG, d);
                 return d;
             });
@@ -1645,7 +691,7 @@ async function handleReg(env, request) {
     const runMasque = async () => {
         try {
             const dev = await dedupe("masque", async () => {
-                const d = await registerMasque(env, candidates, stats);
+                const d = await registerMasque(stats);
                 await kvPutJson(env, KV_MASQUE, d);
                 return d;
             });
@@ -1670,12 +716,11 @@ async function handleReg(env, request) {
 
     const anySucceeded = (wantWg && wgDev) || (wantMasque && masqueDev);
     if (!anySucceeded) {
-        const rateLimited = errors.some((e) => e.code === "RATE_LIMITED" || e.code === "PROXY_EXHAUSTED" || e.code === "NO_PROXY");
+        const rateLimited = errors.some((e) => e.code === "RATE_LIMITED");
         return json({
             ok: false,
             stage,
             error: errors.length ? errors.map((e) => `${e.stage}: ${e.message}`).join(" / ") : "注册失败",
-            hint: CPU_HINT,
             tried: stats.tries,
             tries: errors.map((e) => `${e.stage}[${e.code}] ${e.message}`),
         }, rateLimited ? 429 : 502);
@@ -1692,7 +737,6 @@ async function handleReg(env, request) {
     if (errors.length) {
         body.partial = true;
         body.errors = errors;
-        body.hint = CPU_HINT;
         body.initialized = gotWg && gotMasque;
     }
     return json(body);
@@ -1773,7 +817,7 @@ function 随机SNI域名() {
 }
 
 /* ============================================================================
- * 11. mihomo 订阅配置：模板内嵌 + 行级渲染（节点参数沿用 demo/注册warp.js 的已验证取值）
+ * 8. mihomo 订阅配置：模板内嵌 + 行级渲染（节点参数沿用 demo/注册warp.js 的已验证取值）
  * ========================================================================== */
 
 // 说明：ipv6 等全局字段由下方 MIHOMO_TEMPLATE 决定；CFG.enableIpv6 只控制节点内的 ipv6: 字段，
@@ -2434,7 +1478,7 @@ function 生成完整配置(wg, masque) {
 }
 
 /* ============================================================================
- * 12. 管理页静态反代
+ * 9. 管理页静态反代
  * ========================================================================== */
 
 const MIME = {
@@ -2480,7 +1524,7 @@ async function serveAdminAsset(env, url) {
 }
 
 /* ============================================================================
- * 13. 登录页（反代失败时回退内置页）
+ * 10. 登录页（反代失败时回退内置页）
  * ========================================================================== */
 
 function fallbackLoginHtml() {
@@ -2833,7 +1877,7 @@ html[data-theme="dark"] .theme-toggle .icon-moon{display:none}
 }
 
 /* ============================================================================
- * 14. 接口实现
+ * 11. 接口实现
  * ========================================================================== */
 
 async function handleLogin(request, env, host, ua) {
@@ -2887,11 +1931,6 @@ async function handleStatus(env, url, host, ua) {
         subUrlMasked: `${url.origin}/sub?token=${masked}`,
         wg: wgSummary(wg),
         masque: masqueSummary(masque),
-        proxySources: PROXY_SRC.slice(),
-        checkDefaults: {
-            concurrency: num(env.CHECK_CONCURRENCY, 12),
-            timeout: num(env.CHECK_TIMEOUT_MS, 8000),
-        },
     });
 }
 
@@ -2948,7 +1987,7 @@ async function handleSub(env, url) {
 }
 
 /* ============================================================================
- * 15. 路由总入口
+ * 12. 路由总入口
  * ========================================================================== */
 
 export default {
@@ -3032,14 +2071,6 @@ export default {
                     if (method !== "POST") return json({ ok: false, error: "请用 POST" }, 405);
                     return await handleSubTokenReset(env, url, host, ua);
                 }
-                if (pathname === "/api/proxies") {
-                    if (method !== "GET") return json({ ok: false, error: "请用 GET" }, 405);
-                    return await handleProxies(env, url);
-                }
-                if (pathname === "/api/check") {
-                    if (method !== "POST") return json({ ok: false, error: "请用 POST" }, 405);
-                    return await handleCheck(env, request);
-                }
                 if (pathname === "/api/reg") {
                     if (method !== "POST") return json({ ok: false, error: "请用 POST" }, 405);
                     return await handleReg(env, request);
@@ -3055,7 +2086,7 @@ export default {
             return text("Not Found", 404);
         } catch (e) {
             if (e && e.code === "RATE_LIMITED") {
-                return json({ ok: false, error: errText(e), hint: CPU_HINT }, 429);
+                return json({ ok: false, error: errText(e) }, 429);
             }
             return json({ ok: false, error: `内部错误：${errText(e)}` }, 500);
         }
@@ -3065,10 +2096,8 @@ export default {
 // 供本机自检脚本复用（不参与线上路由）
 export {
     md5,
-    parseProxyAddress,
     生成完整配置,
     renderMihomoConfig,
-    checkOne,
     safeEqual,
     // 节点生成与端点解析：供自检脚本直接验证 IP / 端口导入能力
     GetAmneziaWG,
