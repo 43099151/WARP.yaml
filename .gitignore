@@ -34,6 +34,11 @@ wrangler-install.log
 .env.local
 .env.*.local
 
+# 本地机密（含管理员明文密码，绝不能提交；.dev.vars.example 是模板，必须保留）
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
 # WARP 注册产物（含私钥，等同账号凭据，绝不能提交）
 import.json
 reg.json

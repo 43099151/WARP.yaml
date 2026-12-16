@@ -1,7 +1,14 @@
 # =============================================================================
 # Wrangler 配置（Workers 部署方式）
 #
-# 两种部署形态二选一：
+# 三种部署形态：
+#
+#   0. 一键部署（Deploy to Cloudflare 按钮，README 首推）
+#        点 README 里的按钮 → 在 Cloudflare 部署配置页填 KV 命名空间名与 ADMIN
+#        机密 → Cloudflare 会自动创建 KV、绑定为 KV，并把下面的
+#        [[kv_namespaces]] id 改写成你账号下的真实 id（本文件里的 id 只是
+#        作者账号的默认值，仅命令行部署时需要自己替换）。
+#        ADMIN 由仓库根目录的 .dev.vars.example 声明，部署页会据此提示填写。
 #
 #   A. Workers（本文件适用）
 #        wrangler deploy
@@ -11,14 +18,14 @@
 #        当成高级模式入口；KV / 环境变量在 Pages 项目设置里绑定。
 #        此时请删掉下面的 main 字段，否则 wrangler 会按 Worker 打包。
 #
-# 部署前必须完成两件事：
+# 命令行部署前必须完成两件事：
 #   1) 创建 KV 命名空间并替换下面 id 的值：
 #        wrangler kv namespace create KV
 #      命令会打印形如 {"id":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}，把 id 抄进来。
 #   2) 设置管理员密码（不要写进本文件！）：
 #        wrangler secret put ADMIN
-#      本地调试时 `wrangler dev` 可读 .dev.vars 文件；该文件含明文密码，
-#      请自行加入本地忽略规则，切勿提交。
+#      本地调试时 `wrangler dev` 可读 .dev.vars 文件（模板见 .dev.vars.example）；
+#      该文件含明文密码，已在 .gitignore 里，切勿提交。
 # =============================================================================
 
 name = "warp-yaml"
@@ -32,17 +39,26 @@ compatibility_flags = []
 
 # ---------------------------------------------------------------------------
 # KV 绑定：变量名固定为 KV，代码里统一读 env.KV，不要改成别的名字。
-# id 必须替换成你自己命名空间的实际 id，否则 wrangler 会报 "namespace not found"。
+#
+# id 说明：
+#   - 用 README 里的「Deploy to Cloudflare」按钮部署：Cloudflare 会在部署时
+#     按你在配置页填的名字自动新建 KV 命名空间，并把这里的 id 改写成你账号下
+#     的真实 id，无需手动处理。
+#   - 用命令行 `wrangler deploy`：必须把 id 换成自己命名空间的真实 id
+#     （`wrangler kv namespace create KV` 会打印出来），否则会报
+#     "namespace not found"。下面这个 id 是作者账号的命名空间，仅作默认值占位。
 # ---------------------------------------------------------------------------
 [[kv_namespaces]]
 binding = "KV"
-id = "15f3c0419430447fa2d409526552c50a"    # warp-yaml-KV（已与本账号命名空间核对）
+id = "15f3c0419430447fa2d409526552c50a"    # warp-yaml-KV（作者账号的命名空间，一键部署时会被自动改写）
 
 # ---------------------------------------------------------------------------
 # 普通环境变量（非密钥）。密钥类请用 wrangler secret put。
 #
 #   ADMIN_RAW_BASE     管理页静态资源源地址
 #                      默认 https://raw.githubusercontent.com/CMToolbox/Warp.yaml/refs/heads/main/admin
+#                      自建使用时建议改成你自己的仓库地址，避免依赖别人的仓库：
+#                      https://raw.githubusercontent.com/<你的用户名>/<仓库名>/refs/heads/main/admin
 #   PROXY_ATTEMPTS     单次注册最多尝试几个代理，默认 6
 #   PROXY_TRY_MS       单个代理超时毫秒，默认 7000
 #   PROXY_BUDGET_MS    单次注册总预算毫秒，默认 22000
