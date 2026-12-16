@@ -75,6 +75,9 @@ const LOGIN_FAIL_TTL = 600;              // 失败计数窗口（秒）
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const TEXT_HEADERS = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" };
 const HTML_HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" };
+// 已登录访问登录页时直接跳转面板。跳转结果取决于请求方是否持有有效会话，
+// 必须 no-store，避免被浏览器 / CDN 缓存后误发给未登录用户（或让已登录用户卡在登录页）。
+const LOGIN_REDIRECT_HEADERS = { location: "/admin/", "cache-control": "no-store" };
 
 const te = new TextEncoder();
 
@@ -2008,17 +2011,21 @@ export default {
             /* ---- 登录页 / ---- */
             if (pathname === "/" || pathname === "/index.html") {
                 if (method !== "GET" && method !== "HEAD") return text("请用 GET", 405);
+                // 已持有有效会话（Cookie / X-Auth-Key / Bearer 任一）时直接进面板，不再重复输入密码。
+                // 未配置 ADMIN（或 env 缺失）时没人能通过鉴权，照常展示登录页。
+                if (env && env.ADMIN && requireAuth(request, env, host, ua)) {
+                    return new Response(null, { status: 302, headers: LOGIN_REDIRECT_HEADERS });
+                }
                 const base = rawBase(env);
+                // 登录页本身一律 no-store（与内置回退页一致）：该 URL 的响应取决于请求方的会话状态，
+                // 一旦被浏览器缓存，60 秒内会绕过上面的 Cookie 校验，又看到登录页。
                 try {
                     const r = await fetch(`${base}/login.html`, { cf: { cacheEverything: true, cacheTtl: 300 } });
                     if (r.ok) {
                         const body = await r.text();
                         return new Response(method === "HEAD" ? null : body, {
                             status: 200,
-                            headers: {
-                                "content-type": "text/html; charset=utf-8",
-                                "cache-control": "public, max-age=60",
-                            },
+                            headers: HTML_HEADERS,
                         });
                     }
                 } catch { /* 上游不可达 -> 用内置页 */ }

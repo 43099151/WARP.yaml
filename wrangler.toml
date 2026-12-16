@@ -51,19 +51,3 @@ compatibility_flags = []
 [[kv_namespaces]]
 binding = "KV"
 id = "15f3c0419430447fa2d409526552c50a"    # warp-yaml-KV（作者账号的命名空间，一键部署时会被自动改写）
-
-# ---------------------------------------------------------------------------
-# 普通环境变量（非密钥）。密钥类请用 wrangler secret put。
-#
-#   ADMIN_RAW_BASE     管理页静态资源源地址
-#                      默认 https://raw.githubusercontent.com/CMToolbox/Warp.yaml/refs/heads/main/admin
-#                      自建使用时建议改成你自己的仓库地址，避免依赖别人的仓库：
-#                      https://raw.githubusercontent.com/<你的用户名>/<仓库名>/refs/heads/main/admin
-# ---------------------------------------------------------------------------
-[vars]
-ADMIN_RAW_BASE = "https://raw.githubusercontent.com/CMToolbox/Warp.yaml/refs/heads/main/admin"
-
-# ---------------------------------------------------------------------------
-# 本地开发：wrangler dev 即可直接调试。
-# 建议用 stage 分段调用（先 wg 再 masque），把一次完整注册拆成两步，便于排查与重试。
-# ---------------------------------------------------------------------------

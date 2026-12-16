@@ -194,7 +194,7 @@ profile-update-interval: 24
 
 | 方法 | 路径 | 鉴权 | 作用 |
 | --- | --- | --- | --- |
-| GET | `/` | 否 | 登录页（反代 raw，失败回退内置页） |
+| GET | `/` | 否 | 登录页（反代 raw，失败回退内置页）；已持有有效会话时 302 → `/admin/` |
 | POST | `/api/login` | 否 | `{"password":"..."}`，成功下发 Cookie 并返回 `key` |
 | POST | `/api/logout` | 是 | 清除 Cookie |
 | GET | `/api/status` | 是 | 面板状态（缺订阅 token 时自动创建，幂等） |
@@ -216,6 +216,8 @@ profile-update-interval: 24
   `X-Auth-Key` 头、`Authorization: Bearer <key>`。后两者是给脚本 / curl 用的。
 - 防爆破：同一 `CF-Connecting-IP` 连续失败 10 次后，接下来 10 分钟内一律 429。
 - `/admin*` 未鉴权且 `Accept` 含 `text/html` 时 302 回 `/`，其余返回 401；`/api*`（除 `/api/login`）未鉴权一律 401。
+- `/` 与 `/index.html`（登录页）在已持有有效会话时直接 `302` 到 `/admin/`，不再重复要求输入密码；
+  该跳转与登录页响应均为 `Cache-Control: no-store`，不会被浏览器 / CDN 缓存后误发给未登录用户。
 
 订阅 token 与管理员会话**解耦**：
 
