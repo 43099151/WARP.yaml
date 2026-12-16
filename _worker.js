@@ -2485,61 +2485,349 @@ async function serveAdminAsset(env, url) {
 
 function fallbackLoginHtml() {
     return `<!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WARP订阅管理面板 · 登录</title>
+<meta name="color-scheme" content="light dark">
+<title>管理员登录 · WARP.yaml</title>
+<script>
+/* 主题在绘制前确定，避免闪烁：缓存优先，首次加载跟随系统并立即写入缓存。 */
+(function () {
+    "use strict";
+    var KEY = "warp.theme";
+    var root = document.documentElement;
+    var media = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+    function isTheme(v) { return v === "light" || v === "dark"; }
+    function readStored() {
+        try { var v = window.localStorage.getItem(KEY); return isTheme(v) ? v : null; } catch (e) { return null; }
+    }
+    function writeStored(t) {
+        try { window.localStorage.setItem(KEY, t); } catch (e) { /* 缓存不可写 */ }
+    }
+    function systemTheme() { return media && media.matches ? "dark" : "light"; }
+
+    function syncControls(theme) {
+        var next = theme === "dark" ? "light" : "dark";
+        var nextLabel = next === "dark" ? "夜间模式" : "日间模式";
+        var buttons = document.querySelectorAll("[data-theme-toggle]");
+        for (var i = 0; i < buttons.length; i++) {
+            var btn = buttons[i];
+            btn.setAttribute("aria-label", "切换到" + nextLabel);
+            btn.setAttribute("title", "切换到" + nextLabel);
+            var label = btn.querySelector("[data-theme-label]");
+            if (label) label.textContent = nextLabel;
+        }
+    }
+    function applyTheme(theme, persist) {
+        if (!isTheme(theme)) return;
+        root.setAttribute("data-theme", theme);
+        root.style.colorScheme = theme;
+        if (persist) writeStored(theme);
+        syncControls(theme);
+    }
+    function toggleTheme() {
+        applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark", true);
+    }
+
+    var initial = readStored();
+    if (!initial) { initial = systemTheme(); writeStored(initial); }
+    applyTheme(initial, false);
+
+    function initTheme() {
+        applyTheme(readStored() || systemTheme(), false);
+        var buttons = document.querySelectorAll("[data-theme-toggle]");
+        for (var i = 0; i < buttons.length; i++) buttons[i].addEventListener("click", toggleTheme);
+        window.addEventListener("storage", function (ev) {
+            if (ev.key !== KEY) return;
+            if (isTheme(ev.newValue)) applyTheme(ev.newValue, false);
+        });
+        if (media) {
+            var onChange = function (ev) {
+                if (readStored()) return;
+                applyTheme(ev.matches ? "dark" : "light", false);
+            };
+            if (media.addEventListener) media.addEventListener("change", onChange);
+            else if (media.addListener) media.addListener(onChange);
+        }
+    }
+
+    function initLogin() {
+        var form = document.getElementById("login-form");
+        var input = document.getElementById("password");
+        var shell = document.getElementById("password-shell");
+        var toggle = document.getElementById("toggle-password");
+        var errBox = document.getElementById("login-error");
+        var errText = document.getElementById("login-error-text");
+        var btn = document.getElementById("login-btn");
+        var btnText = document.getElementById("login-btn-text");
+        if (!form || !input || !btn) return;
+
+        var loading = false;
+
+        function showError(msg) {
+            errText.textContent = msg;
+            errBox.hidden = false;
+            if (shell) shell.classList.add("is-invalid");
+            input.setAttribute("aria-invalid", "true");
+        }
+        function clearError() {
+            errBox.hidden = true;
+            errText.textContent = "";
+            if (shell) shell.classList.remove("is-invalid");
+            input.removeAttribute("aria-invalid");
+        }
+        function setLoading(on) {
+            loading = !!on;
+            btn.disabled = !!on;
+            btn.classList.toggle("is-loading", !!on);
+            btnText.textContent = on ? "正在验证…" : "登录并进入面板";
+            input.readOnly = !!on;
+            if (toggle) toggle.disabled = !!on;
+        }
+
+        if (toggle) {
+            toggle.addEventListener("click", function () {
+                var show = input.type === "password";
+                input.type = show ? "text" : "password";
+                toggle.classList.toggle("is-visible", show);
+                toggle.setAttribute("aria-pressed", show ? "true" : "false");
+                var label = show ? "隐藏密码" : "显示密码";
+                toggle.setAttribute("aria-label", label);
+                toggle.title = label;
+                try { input.focus({ preventScroll: true }); } catch (e) { input.focus(); }
+                var len = input.value.length;
+                try { input.setSelectionRange(len, len); } catch (e) { /* 忽略 */ }
+            });
+        }
+
+        input.addEventListener("input", function () {
+            if (!errBox.hidden) clearError();
+        });
+
+        form.addEventListener("submit", function (ev) {
+            ev.preventDefault();
+            if (loading) return;
+            var password = input.value;
+            if (!password) {
+                showError("请输入管理员密码");
+                input.focus();
+                return;
+            }
+            clearError();
+            setLoading(true);
+
+            fetch("/api/login", {
+                method: "POST",
+                credentials: "same-origin",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ password: password })
+            })
+                .then(function (res) {
+                    return res.json().catch(function () {
+                        return { ok: false, error: "响应解析失败（HTTP " + res.status + "）" };
+                    }).then(function (body) {
+                        return { status: res.status, body: body };
+                    });
+                })
+                .then(function (r) {
+                    if (r.status === 200 && r.body && r.body.ok) {
+                        location.replace("/admin/");
+                        return;
+                    }
+                    if (r.status === 401) showError("密码错误");
+                    else if (r.status === 429) showError((r.body && r.body.error) || "尝试次数过多，请 10 分钟后再试");
+                    else showError((r.body && r.body.error) || ("登录失败（HTTP " + r.status + "）"));
+                    setLoading(false);
+                    input.select();
+                })
+                .catch(function (e) {
+                    showError("网络错误：" + (e && e.message ? e.message : e));
+                    setLoading(false);
+                });
+        });
+
+        if (window.matchMedia && window.matchMedia("(min-width: 721px)").matches) {
+            try { input.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
+        }
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", function () { initTheme(); initLogin(); });
+    } else {
+        initTheme();
+        initLogin();
+    }
+})();
+<\/script>
 <style>
-:root{color-scheme:dark}
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;
-background:radial-gradient(1200px 600px at 50% -10%,#0b3b52 0%,#0b1120 55%,#070b14 100%);
-color:#e2e8f0;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
-.card{width:100%;max-width:380px;background:#0f172a;border:1px solid rgba(255,255,255,.08);
-border-radius:12px;padding:28px 24px;box-shadow:0 18px 48px rgba(0,0,0,.45)}
-h1{margin:0 0 6px;font-size:20px;letter-spacing:.5px;color:#f1f5f9}
-.sub{margin:0 0 22px;font-size:12px;color:#7b8aa3}
-label{display:block;font-size:12px;color:#94a3b8;margin-bottom:8px}
-input{width:100%;padding:11px 12px;border-radius:8px;border:1px solid rgba(255,255,255,.12);
-background:#0b1220;color:#e2e8f0;font-size:14px;outline:none}
-input:focus{border-color:#38bdf8;box-shadow:0 0 0 3px rgba(56,189,248,.15)}
-button{width:100%;margin-top:16px;padding:11px 12px;border:0;border-radius:8px;cursor:pointer;
-background:linear-gradient(180deg,#38bdf8,#0ea5e9);color:#03121c;font-size:14px;font-weight:600}
-button[disabled]{opacity:.6;cursor:progress}
-.err{min-height:18px;margin-top:12px;font-size:12px;color:#f87171}
-.foot{margin-top:18px;font-size:11px;line-height:1.6;color:#64748b}
+:root,html[data-theme="light"]{color-scheme:light;--bg:#f1ede4;--surface:#fffdf8;--surface-2:#f8f3e9;--surface-3:#eee8dc;--ink:#151a20;--ink-2:#3a454f;--muted:#535e68;--faint:#5f6a74;--line:#e4dccd;--line-strong:#cdc3b1;--accent:#bf4515;--accent-strong:#9f350c;--accent-soft:rgba(191,69,21,.10);--accent-glow:rgba(191,69,21,.28);--on-accent:#fffaf5;--danger:#b3261e;--danger-text:#9e1c15;--danger-soft:rgba(179,38,30,.09);--grid:rgba(21,26,32,.045);--glow:rgba(255,166,104,.20);--shadow:0 28px 70px -40px rgba(52,34,12,.42);--brand-bg:#151a20;--brand-fg:#fffaf5;--font:"Inter","SF Pro Text",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;--mono:"JetBrains Mono",ui-monospace,"Cascadia Mono",Consolas,monospace}
+html[data-theme="dark"]{color-scheme:dark;--bg:#0b0f14;--surface:#11171e;--surface-2:#161e27;--surface-3:#1d2732;--ink:#eef3f6;--ink-2:#c9d3db;--muted:#9aa8b5;--faint:#7f8fa0;--line:rgba(255,255,255,.085);--line-strong:rgba(255,255,255,.16);--accent:#ff7f4d;--accent-strong:#ff9a70;--accent-soft:rgba(255,127,77,.13);--accent-glow:rgba(255,127,77,.30);--on-accent:#1d0c05;--danger:#ff7b72;--danger-text:#ff9b94;--danger-soft:rgba(255,123,114,.12);--grid:rgba(255,255,255,.032);--glow:rgba(255,127,77,.10);--shadow:0 34px 80px -40px rgba(0,0,0,.82);--brand-bg:#f4efe5;--brand-fg:#151a20}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+html,body{margin:0;padding:0}
+body{min-height:100vh;color:var(--ink);font-family:var(--font);font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;background-color:var(--bg);background-image:radial-gradient(1000px 520px at 82% -12%,var(--glow),transparent 64%),linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:auto,48px 48px,48px 48px;background-attachment:fixed}
+button,input{font-family:inherit}
+button{-webkit-tap-highlight-color:transparent}
+:where(a,button,[tabindex]):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+::selection{background:var(--accent);color:var(--on-accent)}
+a{color:var(--accent)}
+[hidden]{display:none!important}
+.icon{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+.icon-fill{fill:currentColor;stroke:none}
+.skip-link{position:fixed;left:16px;top:-80px;z-index:300;padding:10px 14px;border-radius:10px;background:var(--ink);color:var(--bg);font-size:13px;font-weight:600;text-decoration:none;transition:top .16s ease}
+.skip-link:focus{top:12px}
+.page{display:flex;flex-direction:column;justify-content:center;gap:16px;width:100%;max-width:1120px;min-height:100vh;margin:0 auto;padding:16px 20px 26px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;max-width:460px;min-height:44px;margin:0 auto}
+.brand{display:inline-flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;min-width:0}
+.brand-mark{position:relative;display:grid;place-items:center;width:34px;height:34px;flex:none;border-radius:10px;background:var(--brand-bg);color:var(--brand-fg);overflow:hidden}
+.brand-mark::after{content:"";position:absolute;right:-7px;top:-7px;width:16px;height:16px;border-radius:50%;background:var(--accent);opacity:.9}
+.brand-mark svg{position:relative;z-index:1;width:21px;height:21px;display:block}
+.brand-word{font-family:var(--mono);font-size:16.5px;font-weight:700;letter-spacing:-.03em;line-height:1;white-space:nowrap}
+.brand-word em{font-style:normal;font-weight:600;color:var(--accent)}
+.top-actions{display:flex;align-items:center;gap:8px}
+.icon-link{display:grid;place-items:center;width:40px;height:40px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--muted);text-decoration:none;transition:background .15s ease,color .15s ease,border-color .15s ease}
+.icon-link:hover{border-color:var(--line-strong);background:var(--surface-2);color:var(--ink)}
+.icon-link .icon{width:17px;height:17px}
+.theme-toggle{display:inline-flex;align-items:center;gap:7px;height:40px;padding:0 13px 0 11px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink-2);font-size:12.5px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease}
+.theme-toggle:hover{border-color:var(--line-strong);background:var(--surface-2);color:var(--ink)}
+.theme-toggle .icon{width:17px;height:17px}
+.theme-toggle .icon-sun{display:none}
+html[data-theme="dark"] .theme-toggle .icon-sun{display:block}
+html[data-theme="dark"] .theme-toggle .icon-moon{display:none}
+.card{width:100%;max-width:460px;margin:0 auto;padding:34px 32px 24px;border:1px solid var(--line);border-radius:24px;background:var(--surface);box-shadow:var(--shadow)}
+.eyebrow{display:flex;align-items:center;gap:8px;margin-bottom:14px;color:var(--accent);font-family:var(--mono);font-size:10.5px;font-weight:650;letter-spacing:.16em;line-height:1;text-transform:uppercase}
+.eyebrow::before{content:"";width:18px;height:1.5px;border-radius:2px;background:currentColor}
+.card h1{margin:0 0 8px;font-size:29px;font-weight:750;line-height:1.22;letter-spacing:-.03em;color:var(--ink)}
+.lede{margin:0 0 24px;color:var(--muted);font-size:14px;line-height:1.65}
+.field-label{display:block;margin-bottom:8px;color:var(--ink-2);font-size:13px;font-weight:650}
+.input-shell{position:relative}
+.input-shell .field-icon{position:absolute;left:15px;top:50%;width:18px;height:18px;color:var(--faint);transform:translateY(-50%);pointer-events:none;transition:color .15s ease}
+.input-shell input{display:block;width:100%;height:52px;padding:0 52px 0 44px;border:1px solid var(--line-strong);border-radius:13px;background:var(--surface-2);color:var(--ink);font-size:15px;outline:none;transition:border-color .15s ease,background .15s ease,box-shadow .15s ease}
+.input-shell input::placeholder{color:var(--faint)}
+.input-shell input:hover{border-color:var(--muted)}
+.input-shell input:focus{border-color:var(--accent);background:var(--surface);box-shadow:0 0 0 4px var(--accent-soft)}
+.input-shell:focus-within .field-icon{color:var(--accent)}
+.input-shell.is-invalid input{border-color:var(--danger);box-shadow:0 0 0 4px var(--danger-soft)}
+.input-shell.is-invalid .field-icon{color:var(--danger-text)}
+.input-action{position:absolute;right:6px;top:50%;display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:10px;background:transparent;color:var(--muted);cursor:pointer;transform:translateY(-50%);transition:background .15s ease,color .15s ease}
+.input-action:hover{background:var(--surface-3);color:var(--ink)}
+.input-action .icon{width:18px;height:18px}
+.input-action .icon-eye-off{display:none}
+.input-action.is-visible .icon-eye{display:none}
+.input-action.is-visible .icon-eye-off{display:block}
+.form-error{display:flex;align-items:flex-start;gap:7px;margin-top:10px;color:var(--danger-text);font-size:12.5px;line-height:1.5}
+.form-error .icon{width:15px;height:15px;margin-top:1.5px}
+.btn-auth{display:inline-flex;align-items:center;justify-content:center;gap:9px;width:100%;height:52px;margin-top:18px;padding:0 18px;border:0;border-radius:13px;background:var(--accent);color:var(--on-accent);font-size:15px;font-weight:650;line-height:1;cursor:pointer;box-shadow:0 12px 26px -14px var(--accent-glow);transition:background .15s ease,transform .15s ease,box-shadow .15s ease,opacity .15s ease}
+.btn-auth:hover:not(:disabled){background:var(--accent-strong);transform:translateY(-1px)}
+.btn-auth:active:not(:disabled){transform:translateY(0)}
+.btn-auth:disabled{opacity:.78;cursor:progress}
+.btn-auth .arrow{width:18px;height:18px;transition:transform .15s ease}
+.btn-auth:hover:not(:disabled) .arrow{transform:translateX(3px)}
+.btn-auth .spinner,.btn-auth.is-loading .arrow{display:none}
+.btn-auth.is-loading .spinner{display:inline-block}
+.spinner{display:inline-block;width:16px;height:16px;flex:none;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .75s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin:22px 0 0;color:var(--faint);font-size:11.5px;line-height:1.5}
+.foot-lock{display:inline-flex;align-items:center;gap:5px}
+.foot-lock .icon{width:13px;height:13px}
+.foot-link{display:inline-flex;align-items:center;gap:5px;color:var(--muted);font-weight:600;text-decoration:none}
+.foot-link:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
+.foot-link .icon{width:14px;height:14px}
+@media (max-width:560px){
+.page{padding:12px 14px 20px;gap:12px}
+.card{padding:26px 20px 20px;border-radius:20px}
+.card h1{font-size:25px}
+.input-shell input{height:50px;padding-left:42px;font-size:16px}
+.btn-auth{height:50px;margin-top:16px}
+}
+@media (prefers-reduced-motion:reduce){
+*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
 </style>
 </head>
 <body>
-<form class="card" id="f">
-  <h1>WARP订阅管理面板</h1>
-  <p class="sub">输入管理员密码以进入面板</p>
-  <label for="p">管理员密码</label>
-  <input id="p" type="password" autocomplete="current-password" placeholder="ADMIN" required>
-  <button id="b" type="submit">登录</button>
-  <div class="err" id="e"></div>
-  <div class="foot">鉴权值基于 md5(密码+域名+浏览器UA) 派生的会话标记，不上送明文密码以外的内容。</div>
-</form>
-<script>
-(function(){
-  var f=document.getElementById("f"),p=document.getElementById("p"),
-      b=document.getElementById("b"),e=document.getElementById("e");
-  f.addEventListener("submit",async function(ev){
-    ev.preventDefault();
-    e.textContent="";b.disabled=true;b.textContent="登录中...";
-    try{
-      var r=await fetch("/api/login",{method:"POST",credentials:"same-origin",
-        headers:{"content-type":"application/json"},body:JSON.stringify({password:p.value})});
-      var j=await r.json().catch(function(){return {ok:false,error:"响应解析失败"};});
-      if(r.ok&&j.ok){location.replace("/admin/");return;}
-      e.textContent=j.error||("登录失败（HTTP "+r.status+"）");
-    }catch(err){e.textContent="网络错误："+(err&&err.message?err.message:err);}
-    b.disabled=false;b.textContent="登录";
-  });
-  p.focus();
-})();
-<\/script>
+
+<a class="skip-link" href="#login-form">跳到登录表单</a>
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 13.2A8.6 8.6 0 1 1 10.8 3.5a7 7 0 0 0 9.7 9.7z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10.5" width="16" height="10.5" rx="2.2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><path d="M12 14.8v2.4"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="m3.5 3.5 17 17"/><path d="M10.6 5.7A10.9 10.9 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17.3 17.3 0 0 1-3.2 4.1"/><path d="M6.7 6.8C4 8.8 2.5 12 2.5 12s3.5 6.5 9.5 6.5c1.8 0 3.4-.5 4.8-1.3"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path d="M12 .8C5.7.8.6 5.9.6 12.2c0 5 3.3 9.3 7.8 10.8.6.1.8-.2.8-.6v-2.1c-3.2.7-3.9-1.4-3.9-1.4-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.1.1 1.7 1.2 1.7 1.2 1 1.7 2.7 1.2 3.3.9.1-.7.4-1.2.7-1.5-2.5-.3-5.2-1.3-5.2-5.6 0-1.2.4-2.2 1.1-3-.1-.3-.5-1.4.1-3 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.7.1 3 .7.8 1.1 1.8 1.1 3 0 4.3-2.7 5.3-5.2 5.6.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6a11.4 11.4 0 0 0 7.8-10.8C23.4 5.9 18.3.8 12 .8z"/></symbol>
+    <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></symbol>
+    <symbol id="i-alert-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.2"/><path d="M12 16.3h.01"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 21.5s7.8-3.6 7.8-9.8V5.2L12 2.2 4.2 5.2v6.5c0 6.2 7.8 9.8 7.8 9.8z"/><path d="m8.7 11.9 2.3 2.3 4.4-4.6"/></symbol>
+</svg>
+
+<div class="page">
+    <header class="top">
+        <a class="brand" href="/" aria-label="WARP.yaml 登录页">
+            <span class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><path d="M4.5 8.5 8 16l4-7 4 7 3.5-7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <span class="brand-word">WARP<em>.yaml</em></span>
+        </a>
+        <div class="top-actions">
+            <a class="icon-link" href="https://github.com/CMToolbox/Warp.yaml" target="_blank" rel="noopener noreferrer" aria-label="项目源码（GitHub，新窗口打开）" title="项目源码（GitHub）">
+                <svg class="icon icon-fill" aria-hidden="true"><use href="#i-github"></use></svg>
+            </a>
+            <button class="theme-toggle" type="button" data-theme-toggle aria-label="切换到夜间模式" title="切换到夜间模式">
+                <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"></use></svg>
+                <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"></use></svg>
+                <span class="theme-label" data-theme-label>夜间模式</span>
+            </button>
+        </div>
+    </header>
+
+    <main class="card">
+        <div class="eyebrow">Admin Access</div>
+        <h1>管理员登录</h1>
+        <p class="lede">输入管理员密码，进入订阅控制台。</p>
+
+        <form id="login-form" novalidate>
+            <label class="field-label" for="password">管理员密码</label>
+            <div class="input-shell" id="password-shell">
+                <svg class="icon field-icon" aria-hidden="true"><use href="#i-lock"></use></svg>
+                <input id="password" name="password" type="password" autocomplete="current-password"
+                       placeholder="请输入管理员密码" required aria-describedby="login-error">
+                <button class="input-action" id="toggle-password" type="button"
+                        aria-label="显示密码" aria-pressed="false" title="显示密码">
+                    <svg class="icon icon-eye" aria-hidden="true"><use href="#i-eye"></use></svg>
+                    <svg class="icon icon-eye-off" aria-hidden="true"><use href="#i-eye-off"></use></svg>
+                </button>
+            </div>
+
+            <div class="form-error" id="login-error" role="alert" hidden>
+                <svg class="icon" aria-hidden="true"><use href="#i-alert-circle"></use></svg>
+                <span id="login-error-text"></span>
+            </div>
+
+            <button class="btn-auth" id="login-btn" type="submit">
+                <span class="spinner" aria-hidden="true"></span>
+                <span id="login-btn-text">登录并进入面板</span>
+                <svg class="icon arrow" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+            </button>
+        </form>
+
+        <p class="foot">
+            <span class="foot-lock">
+                <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>
+                仅限管理员访问
+            </span>
+            <a class="foot-link" href="https://github.com/CMToolbox/Warp.yaml" target="_blank" rel="noopener noreferrer">
+                <svg class="icon icon-fill" aria-hidden="true"><use href="#i-github"></use></svg>
+                <span>项目源码</span>
+                <svg class="icon" aria-hidden="true"><use href="#i-arrow-up-right"></use></svg>
+            </a>
+        </p>
+    </main>
+</div>
+
 </body>
 </html>`;
 }
