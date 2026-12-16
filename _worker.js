@@ -832,10 +832,8 @@ const CFG = {
     enableIpv6: false,
     伪装包: "0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737",
     // 端点配置：**按协议区分 IP 与端口，生成时交叉展开（笛卡尔积：IP 外层、端口内层）**。
-    // 即 每个 IP × 每个端口 = 一个节点，序号按协议各自从 1 递增：
-    //   AmneziaWG: 2 IP × 4 端口 = 8 个
-    //   MASQUE   : 4 IP × 7 端口 = 28 个（MASQUE_H2 与 MASQUE_H3 共用这份配置，各 28 个 = 56 个）
-    //   合计 64 个节点。
+    // 即 每个 IP × 每个端口 = 一个节点，序号按协议各自从 1 递增；MASQUE_H2 与 MASQUE_H3 共用
+    // 下方 MASQUE 配置（也可为某协议单独写同名键覆盖）。实际节点数由下方配置展开决定。
     // 写法：ips 是 IP 字符串数组，ports 是端口数组（数字或字符串均可）；端口一律由 ports 决定
     // （ips 里误写成 "ip:端口" 时只取 ip 部分）。缺配置 / 缺 ips 回退该协议缺省 IP，缺 ports
     // 回退缺省端口（AmneziaWG 2408、MASQUE 443）；非法端口同样回退。改这里即可换 IP / 端口。
@@ -887,18 +885,16 @@ const MIHOMO_TEMPLATE = `
 #
 # 节点与分组约定（端点来自 _worker.js 的 CFG.endpoints，改端点只改那里）：
 #   端点按协议区分 IP 与端口并交叉展开（IP 外层、端口内层），序号按协议各自从 1 递增
-#   默认 64 个节点：AmneziaWG 2 IP×4 端口 = 8；MASQUE_H2 / MASQUE_H3 各 4 IP×7 端口 = 28（共 56）
 #   节点名格式：协议-序号（不含端点，端点见各节点 server/port 字段）
 #   例：AmneziaWG-1 / MASQUE_H2-1 / MASQUE_H3-1（同协议内序号各自从 1 递增）
 #   协议固定三种：AmneziaWG、MASQUE_H2、MASQUE_H3（改标签见 PROTOCOL_* 常量）
-#   分组共 3 个，且都覆盖全部节点：节点选择（select：自动选择 + 故障转移 + 全部节点 + DIRECT）、
-#   自动选择（url-test）、故障转移（fallback：全部节点，按顺序用第一个可用节点，失效自动换下一个）。
+#   分组为「节点选择」（select）与「自动选择」（url-test），均引用全部节点，定义见下方 proxy-groups。
 #   节点名含连字符与下划线（如 MASQUE_H2-1），流式列表里一律保持双引号（生成器已用 JSON.stringify 输出）。
 #
 # 占位符（只有这两个，名字固定，请勿新增第三个；按行替换，注释行不参与替换）：
 #   __PROXIES__     位于 proxies: 之下，独占一行（保留 2 空格缩进）。
 #                   生成时被替换为节点列表项，每项以 "- " 开头、整体缩进 2 空格。
-#   __NODE_NAMES__  位于 proxy-groups 各分组的 proxies: 流式列表内（节点选择 / 自动选择 / 故障转移，共 3 次）。
+#   __NODE_NAMES__  位于 proxy-groups 各分组的 proxies: 流式列表内（每个分组各出现一次）。
 #                   生成时被替换为 "节点A", "节点B" 形式的逗号分隔带引号列表。
 #
 # 校验（生成后必做，替换后的成品文件）：
@@ -1033,11 +1029,10 @@ proxies:
 
 # ---------------------------------------------------------------------------
 # 7. proxy-groups（分组名被 rules 与生成器引用，改名需同步改 rules）
-#    共 3 个分组，且都覆盖全部节点（节点名自带协议 / 序号，便于手选与排障）：
-#    节点选择（手选，含自动选择 / 故障转移 / DIRECT）→ 自动选择（测速）/ 故障转移（顺序优先，失效换下一个）
+#    节点选择（手选）→ 自动选择（测速）；两者均引用全部节点，节点名自带协议 / 序号，便于手选与排障
 # ---------------------------------------------------------------------------
 proxy-groups:
-  # 主选择器：默认跟随「自动选择」，也可手选具体节点、切到故障转移或直连
+  # 主选择器：默认跟随「自动选择」，也可手选具体节点或直连
   - name: 节点选择
     type: select
     proxies: [自动选择, __NODE_NAMES__, DIRECT]
@@ -1399,8 +1394,7 @@ function renderProxy(protocol, wg, masque, endpoint, name) {
 /**
  * 生成全部节点（按 CFG.endpoints 交叉展开：IP 外层、端口内层）与平铺的节点名列表。
  *
- * 默认配置下：AmneziaWG 2 IP × 4 端口 = 8 个，MASQUE_H2 4 IP × 7 端口 = 28 个，
- * MASQUE_H3 同为 28 个，合计 64 个节点。
+ * 节点总数与分协议数量取决于 CFG.endpoints 的当前配置，不在注释里硬编码。
  * 命名约定：`协议-序号`（序号按协议各自从 1 递增，节点名不含端点，端点见各节点 server/port），
  * 例：AmneziaWG-1 / MASQUE_H2-1 / MASQUE_H3-1。
  * 节点块顺序与节点名顺序一致：AmneziaWG → MASQUE_H2 → MASQUE_H3。
@@ -1470,7 +1464,7 @@ function renderMihomoConfig(template, { proxies, nodeNames }) {
 }
 
 /**
- * 生成最终订阅 YAML：按 CFG.endpoints 交叉展开（默认 8 + 28 + 28 = 64 个节点）+ 3 个策略组。
+ * 生成最终订阅 YAML：按 CFG.endpoints 交叉展开生成全部节点，并填充策略组与节点名。
  * @param {object} wg AmneziaWG 设备记录
  * @param {object} masque MASQUE 设备记录
  * @returns {string} 可被 mihomo 直接加载的完整 YAML（确定性输出，无时间戳）
