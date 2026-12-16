@@ -1442,6 +1442,9 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
 
 .key-value {
     display: block;
+    /* 密钥始终单行展示：超长时用省略号收尾，不折行也不产生横向滚动条 */
+    max-width: 100%;
+    min-width: 0;
     padding: 9px 10px;
     border: 1px solid var(--line);
     border-radius: 9px;
@@ -1451,8 +1454,9 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
     font-size: 11.5px;
     font-weight: 500;
     line-height: 1.55;
-    word-break: break-all;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
 }
 

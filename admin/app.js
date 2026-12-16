@@ -684,6 +684,9 @@
         if (pubNode) {
             pubNode.textContent = has ? (pubKey || "—") : "未注册";
             pubNode.classList.toggle("is-empty", !has || !pubKey);
+            /* 单行省略号展示，完整值挂在 title 悬停可见；无密钥时清空避免无意义提示 */
+            if (has && pubKey) pubNode.title = pubKey;
+            else pubNode.removeAttribute("title");
         }
 
         var privNode = card.querySelector('[data-field="priv"]');
@@ -694,6 +697,9 @@
             privNode.textContent = privText;
             privNode.classList.toggle("is-empty", !has || !privKey);
             privNode.classList.toggle("is-masked", has && !!privKey && !revealed);
+            /* 仅明文态暴露完整私钥；掩码/空态清除 title，避免悬停泄露或展示掩码串 */
+            if (has && privKey && revealed) privNode.title = privKey;
+            else privNode.removeAttribute("title");
         }
 
         var pubBtn = card.querySelector('[data-action="copy-pub"]');
