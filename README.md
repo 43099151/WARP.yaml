@@ -7,7 +7,7 @@
 
 ---
 
-## 1. 🚀 一键部署
+### 🚀 一键部署
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/CMToolbox/WARP.yaml)
 
@@ -23,7 +23,7 @@
 
 ---
 
-## 2. ⚙️ Worker 手动部署
+### ⚙️ Worker 手动部署
 
 1. 部署 CF Worker：
    - 在 CF Worker 控制台中创建一个新的 Worker。
@@ -39,6 +39,8 @@
 
 3. 访问后台：
    - 访问 `https://warp.google.com` 输入管理员密码即可登录后台。
+
+---
 
 ### 🛠 Pages 上传 部署方法 
 
