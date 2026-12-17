@@ -74,6 +74,7 @@
         subUrl: $("sub-url"),
         btnCopySub: $("btn-copy-sub"),
         btnImportClash: $("btn-import-clash"),
+        btnImportShadowrocket: $("btn-import-shadowrocket"),
         btnResetSub: $("btn-reset-sub"),
         qrFrame: $("qr-frame"),
         subQrBox: $("sub-qr-box"),
@@ -851,6 +852,7 @@
         el.subUrl.placeholder = "完成初始化后生成订阅链接";
         el.btnCopySub.disabled = !subReady;
         el.btnImportClash.disabled = !subReady;
+        el.btnImportShadowrocket.disabled = !subReady;
         el.btnResetSub.disabled = state.running || !subReady;
 
         /* 初始化入口（位于 WARP 凭证面板底部） */
@@ -1541,6 +1543,16 @@
         log("正在唤起 Clash 客户端导入订阅", "info");
     }
 
+    function importShadowrocket() {
+        if (!allReady() || !state.subUrl) {
+            toast("订阅链接尚未就绪，请先完成初始化", "info");
+            return;
+        }
+        // 走 shadowrocket://add/sub:// 唤起小火箭添加订阅（同一订阅地址，服务端按 UA 返回小火箭格式）
+        window.location.href = "shadowrocket://add/sub://" + window.btoa(state.subUrl);
+        log("正在唤起小火箭（Shadowrocket）导入订阅", "info");
+    }
+
     async function resetSub() {
         if (state.running) {
             toast("初始化流程运行中，请稍候再重置订阅", "info");
@@ -1727,6 +1739,7 @@
         el.btnRefresh.addEventListener("click", runSafely(refreshStatus));
         el.btnCopySub.addEventListener("click", runSafely(copySub));
         el.btnImportClash.addEventListener("click", runSafely(importClash));
+        el.btnImportShadowrocket.addEventListener("click", runSafely(importShadowrocket));
         el.btnCopyLogs.addEventListener("click", runSafely(copyLogs));
         el.btnClearLogs.addEventListener("click", runSafely(clearLogs));
 

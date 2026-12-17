@@ -96,6 +96,11 @@ npx wrangler deploy
 - **复制链接**：粘到客户端里
 - **右侧二维码**：手机扫一下直接导入
 - **导入 Clash**：尝试用 `clash://install-config?...` 唤起本机 Clash 客户端
+- **导入小火箭**：尝试用 `shadowrocket://add/sub://...` 唤起 Shadowrocket（小火箭）添加订阅
+
+同一条订阅地址会按请求的 User-Agent 自动分流：UA 小写包含 `shadowrocket` 时返回**小火箭专用订阅**
+（`wg://` / `masque://` 导入链接的 Base64 列表），其它任何 UA 返回 mihomo YAML，两套内容节点一一对应，
+因此面板里两个导入按钮用的都是同一个订阅地址，不需要分别复制。
 
 把链接粘进 mihomo 内核的客户端（Clash Verge Rev / FlClash / OpenClash 等，**内核需 ≥ v1.18**）。
 默认策略组「节点选择」会走「自动选择」（自动测速挑最快），也可以手动指定某个节点。
@@ -162,12 +167,18 @@ README.md          本文档
 
 | 协议 | `CFG.endpoints` 配置 | IP × 端口 | 节点数 | 节点类型 |
 | --- | --- | --- | --- | --- |
-| `AmneziaWG` | 3 个 IP（`162.159.192.x` / `162.159.195.x` / `188.114.96.x`，末段随机）× 12 个端口（`2408, 500, 1701, 4500, 854, 859, 864, 878, 880, 890, 894, 908`） | 3 × 12 | 36 | `wireguard` + `amnezia-wg-option` 混淆参数 |
+| `AmneziaWG` | 3 个 CIDR（`162.159.192.0/24` / `162.159.195.0/24` / `188.114.96.0/24`，每次生成订阅时在各自网段内随机取 1 个主机地址，排除 `.0` 与 `.255`）× 12 个端口（`2408, 500, 1701, 4500, 854, 859, 864, 878, 880, 890, 894, 908`） | 3 × 12 | 36 | `wireguard` + `amnezia-wg-option` 混淆参数 |
 | `MASQUE_H2` | 4 个 IP（`162.159.198.1/.2`、`162.159.199.1/.2`）× 7 个端口（`443, 500, 1701, 4500, 4443, 8443, 8095`） | 4 × 7 | 28 | `masque` + `network: h2`（TCP） |
 | `MASQUE_H3` | 与 `MASQUE_H2` 共用同一份 MASQUE 配置 | 4 × 7 | 28 | `masque` + `network: quic`（QUIC） |
 
 合计 **92 个节点**。缺省端口：AmneziaWG `2408`、MASQUE `443`；配置缺失或端口非法时自动回退缺省值。
 节点名冲突时会追加 `-2` / `-3`（mihomo 不允许重名节点）。
+
+`ips` 的每个条目既可以是普通 IP（如 `162.159.198.1`，原样使用），也可以是 IPv4 CIDR（如
+`162.159.192.0/24`）：CIDR 条目在**每次请求 `/sub` 时**于该网段内随机取 1 个主机地址（prefix ≤ 30
+排除网络地址与广播地址，`/31`、`/32` 不过滤，`/32` 即该地址本身），但仍然只算 1 个 IP，节点数与
+展开顺序不变；所以用 CIDR 配置的节点每次拉订阅拿到的 `server` 会不一样。非法 CIDR
+（如 `999.1.1.1/24`、`1.2.3.4/33`）不会把带 `/` 的原始串写进节点，而是回退该协议缺省 IP。
 
 策略组共 **2 个**，且都覆盖全部 92 个节点：
 
@@ -179,6 +190,12 @@ README.md          本文档
 订阅正文由 `_worker.js` 内嵌的 `MIHOMO_TEMPLATE` 渲染，占位符只有两个：`__PROXIES__`（节点列表）
 与 `__NODE_NAMES__`（分组里的节点名），**按行替换、注释行不动**；渲染完还会自检一遍，若仍有 `__XXX__` 残留会直接报错。
 MASQUE 节点的 `sni` 从内置的域名池随机取（`随机SNI域名()`），所以每次拉订阅拿到的 `sni` 会不一样，属正常现象。
+
+AmneziaWG 节点的 `amnezia-wg-option` 不写死全局值：`jc`（4–6）、`jmin`（10–50）、`jmax`（`jmin+20`–100）
+与 `i1`（伪装 DNS A 应答；域名池为 Cloudflare 托管且国内可访问的站点，如 cloudflare / ifanr / made-in-china /
+shopify / canva / udemy / paypal / digitalocean / namecheap / gitlab / shein，TTL 取常见档位）
+按「设备私钥 + 端点」做 md5 派生——同一节点每次生成稳定，不同节点、不同账号各不相同，避免全网共用一套固定混淆指纹。
+`s1/s2` 固定 0、`h1..h4` 固定 1–4，保持标准 WireGuard 握手类型字（改了 WARP 服务端不认）。
 
 订阅响应头：
 
@@ -202,7 +219,7 @@ profile-update-interval: 24
 | POST | `/api/subtoken/reset` | 是 | 重新生成订阅 token |
 | POST | `/api/reg` | 是 | 注册凭证（`stage`: `wg` / `masque` / `all`） |
 | GET | `/api/keys` | 是 | 导出完整凭证（**唯一含私钥的接口**） |
-| GET | `/sub?token=...` | token | mihomo 订阅；token 缺失/错误一律 404，不返回任何提示 |
+| GET | `/sub?token=...` | token | 订阅配置；token 缺失/错误一律 404，不返回任何提示。按请求 UA 分流：UA 小写包含 `shadowrocket` 返回小火箭订阅（`wg://` / `masque://` 链接的 Base64 列表，`text/plain`），其余 UA 返回 mihomo YAML |
 | GET | `/admin` | 是 | 301 → `/admin/` |
 | GET | `/admin/*` | 是 | 反代 `ADMIN_RAW_BASE` 的静态资源（缓存 300s） |
 

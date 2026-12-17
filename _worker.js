@@ -25,7 +25,7 @@
  *   POST /api/subtoken/reset  重置订阅 token
  *   POST /api/reg             注册 WARP 凭证
  *   GET  /api/keys            导出完整凭证（含私钥，仅管理员）
- *   GET  /sub?token=...       订阅配置
+ *   GET  /sub?token=...       订阅配置（按 UA 分流：UA 含 shadowrocket 返回小火箭订阅，其余返回 mihomo YAML）
  *   GET  /admin               301 -> /admin/
  *   GET  /admin/*             反代管理页静态资源
  * ========================================================================== */
@@ -159,7 +159,21 @@ function md5(input) {
 
 /* ------------------------------ 3. 小工具 ------------------------------ */
 
-const b64 = (u8) => btoa(String.fromCharCode(...u8));
+/**
+ * 字节数组 → 标准 Base64（非 URL-safe）。
+ * 用分块的 String.fromCharCode 而不是 `...u8` 展开：整份订阅正文可达数十 KB，
+ * 一次性展开参数会触碰引擎的参数个数 / 调用栈上限。
+ * @param {Uint8Array} u8 字节数组
+ * @returns {string} Base64 文本
+ */
+const b64 = (u8) => {
+    const CHUNK = 0x8000;
+    let bin = "";
+    for (let i = 0; i < u8.length; i += CHUNK) {
+        bin += String.fromCharCode.apply(null, u8.subarray(i, i + CHUNK));
+    }
+    return btoa(bin);
+};
 const ub64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const b64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 
@@ -830,17 +844,37 @@ const CFG = {
     dns: ["1.1.1.1", "8.8.8.8"],
     masquePort: 443,
     enableIpv6: false,
-    伪装包: "0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737",
+    // AWG 混淆参数（jc/jmin/jmax/i1）不写死全局值：见 awgObfsOption()，按设备私钥 + 端点派生。
     // 端点配置：**按协议区分 IP 与端口，生成时交叉展开（笛卡尔积：IP 外层、端口内层）**。
     // 即 每个 IP × 每个端口 = 一个节点，序号按协议各自从 1 递增；MASQUE_H2 与 MASQUE_H3 共用
     // 下方 MASQUE 配置（也可为某协议单独写同名键覆盖）。实际节点数由下方配置展开决定。
     // 写法：ips 是 IP 字符串数组，ports 是端口数组（数字或字符串均可）；端口一律由 ports 决定
-    // （ips 里误写成 "ip:端口" 时只取 ip 部分）。缺配置 / 缺 ips 回退该协议缺省 IP，缺 ports
+    // （ips 里误写成 "ip:端口" 时只取 ip 部分）。ips 的条目既可以是普通 IP / 域名 / IPv6 字面量，
+    // 也可以是严格 IPv4 CIDR（如 "162.159.192.0/24"）：CIDR 条目**每次生成订阅时在该网段内随机取
+    // 一个主机地址**（prefix ≤ 30 排除网络地址与广播地址；/31、/32 不过滤，/32 即该地址本身），
+    // 每个 CIDR 条目仍只算 1 个 IP，展开顺序不变；非法 CIDR（如 "999.1.1.1/24"、"1.2.3.4/33"）
+    // 回退该协议缺省 IP，不会把带 "/" 的原始串写进节点。缺配置 / 缺 ips 回退该协议缺省 IP，缺 ports
     // 回退缺省端口（AmneziaWG 2408、MASQUE 443）；非法端口同样回退。改这里即可换 IP / 端口。
     endpoints: {
         AmneziaWG: {
-            ips: ["162.159.192." + (Math.floor(Math.random() * 253) + 1), "162.159.195." + (Math.floor(Math.random() * 253) + 1), "188.114.96." + (Math.floor(Math.random() * 253) + 1)],
-            ports: [2408, 500, 1701, 4500, 854, 859, 864, 878, 880, 890, 894, 908],
+            ips: [
+                "8.6.112.0/24",
+                "8.34.70.0/24",
+                "8.34.146.0/24",
+                "8.35.211.0/24",
+                "8.39.125.0/24",
+                "8.39.204.0/24",
+                "8.39.214.0/24",
+                "8.47.69.0/24",
+                "162.159.192.0/24",
+                "162.159.195.0/24",
+                "188.114.96.0/24",
+                "188.114.97.0/24",
+                "188.114.98.0/24",
+                "188.114.99.0/24",
+            ],
+
+            ports: [2408, 500, 1701],
         },
         MASQUE: {
             ips: ["162.159.198.1", "162.159.198.2", "162.159.199.1", "162.159.199.2"],
@@ -872,6 +906,14 @@ const AWG_DEFAULT_IP = "162.159.192.1";
 const MASQUE_DEFAULT_IP = "162.159.198.2";
 /** CFG.endpoints 里 MASQUE_H2 / MASQUE_H3 共用的配置键（也可为某协议单独写同名键覆盖）。 */
 const MASQUE_ENDPOINT_KEY = "MASQUE";
+/** IPv4 点分十进制的段数。 */
+const IPV4_OCTET_COUNT = 4;
+/** IPv4 单段最大值。 */
+const IPV4_OCTET_MAX = 255;
+/** IPv4 最大 prefix 长度（/32）。 */
+const IPV4_PREFIX_MAX = 32;
+/** 32 位无符号整数空间大小（2^32），用于拒绝采样换算。 */
+const UINT32_SPACE = 4294967296;
 
 // mihomo 订阅模板：直接编辑下方 YAML 即可
 //（__PROXIES__ / __NODE_NAMES__ 由 renderMihomoConfig 按行替换，注释行不参与替换）。
@@ -1230,9 +1272,99 @@ function endpointConfig(protocol) {
 }
 
 /**
+ * 解析严格 IPv4 点分十进制为 32 位无符号整数。
+ * 仅接受 4 段十进制 0–255（不接受十六进制、简写或空段），否则返回 null。
+ * @param {string} text 已 trim 的 IPv4 文本
+ * @returns {number|null} 32 位无符号整数，非法返回 null
+ */
+function parseIpv4(text) {
+    if (typeof text !== "string") return null;
+    const parts = text.split(".");
+    if (parts.length !== IPV4_OCTET_COUNT) return null;
+    let value = 0;
+    for (const part of parts) {
+        if (!/^\d{1,3}$/.test(part)) return null;
+        const octet = Number(part);
+        if (octet > IPV4_OCTET_MAX) return null;
+        value = value * 256 + octet;
+    }
+    return value >>> 0;
+}
+
+/**
+ * 32 位无符号整数转 IPv4 点分十进制。
+ * @param {number} value 32 位整数（高位溢出部分忽略）
+ * @returns {string} 形如 "162.159.192.37" 的 IPv4 字符串
+ */
+function formatIpv4(value) {
+    const n = value >>> 0;
+    return [n >>> 24, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff].join(".");
+}
+
+/**
+ * 用 crypto.getRandomValues 在 [0, size) 上近似均匀取一个整数。
+ * 采用拒绝采样消除取模偏差（避免 Math.random() * size 在 2^32 量级上的精度/分布问题）。
+ * @param {number} size 取样空间大小，取值 1..2^32（含 2^32；非法/≤1 时按 1 处理）
+ * @returns {number} [0, size) 内的随机整数
+ */
+function randomUint32Below(size) {
+    const span = Math.floor(Number(size));
+    if (!(span > 1)) return 0;
+    // 有效区间 [0, limit)：limit 是 span 的最大整数倍且 ≤ 2^32，仅此区间内取模才等概率
+    const limit = Math.floor(UINT32_SPACE / span) * span;
+    const buf = new Uint32Array(1);
+    for (; ;) {
+        crypto.getRandomValues(buf);
+        const r = buf[0];
+        if (r < limit) return r % span;
+    }
+}
+
+/**
+ * 解析 IPv4 CIDR（a.b.c.d/p）并在网段内随机取一个主机地址。
+ *
+ * 规则：
+ *   - 仅识别严格 IPv4 CIDR：4 段十进制 0–255 + 整数 prefix 0–32，允许首尾空白；
+ *   - prefix ≤ 30：排除网络地址（主机位全 0）与广播地址（主机位全 1），在可用主机地址中均匀随机；
+ *   - prefix 为 31 / 32：使用网段内全部地址（/31 两个地址，/32 即该地址本身）；
+ *   - 任何非法输入返回 null（调用方回退该协议缺省 IP），不会把带 "/" 的原始串泄漏出去。
+ *
+ * @param {string} text CIDR 文本（可含首尾空白）
+ * @returns {string|null} 随机选出的 IPv4 点分十进制，或 null 表示非法 CIDR
+ */
+function randomIpFromCidr(text) {
+    if (typeof text !== "string") return null;
+    const match = /^([^/\s]+)\/(\d{1,2})$/.exec(text.trim());
+    if (!match) return null;
+    const base = parseIpv4(match[1]);
+    if (base === null) return null;
+    const prefix = Number(match[2]);
+    if (!Number.isInteger(prefix) || prefix < 0 || prefix > IPV4_PREFIX_MAX) return null;
+
+    // 主机位数 → 网段大小（1 .. 2^32，2^32 在 double 下精确表示）与主机位掩码
+    const hostBits = IPV4_PREFIX_MAX - prefix;
+    const size = Math.pow(2, hostBits);
+    const hostMask = size - 1;
+    // 网络地址（主机位清零）。~hostMask 是 32 位按位取反，结果用 >>> 0 还原为无符号
+    const network = ((base & ~hostMask) >>> 0);
+
+    // 可用主机地址区间：[usableStart, usableStart + usableCount)
+    const usableStart = prefix <= 30 ? 1 : 0;
+    const usableCount = prefix <= 30 ? size - 2 : size;
+    if (usableCount <= 0) return null;
+    const offset = usableStart + randomUint32Below(usableCount);
+    return formatIpv4((network + offset) >>> 0);
+}
+
+/**
  * 把某协议的端点配置交叉展开成节点端点列表（**IP 外层、端口内层**的笛卡尔积）。
  *
+ * ips 条目支持：普通 IP / 域名 / IPv6 字面量（原样保留），以及严格 IPv4 CIDR
+ * （如 "162.159.192.0/24"：每次生成订阅时在网段内随机取一个主机地址，prefix ≤ 30 排除
+ * 网络地址与广播地址，/31、/32 不过滤；每个 CIDR 条目仍只产生 1 个 IP）。
+ *
  * 稳健性：配置缺失 / ips 为空 → 回退该协议缺省 IP；ports 为空 → 回退该协议缺省端口；
+ * 非法 CIDR → 回退该协议缺省 IP（不把带 "/" 的原始串写进节点）；
  * 每个组合都过一遍 parseEndpoint，非法 ip / 端口按协议缺省值回退。
  * 因此无论配置怎么缺，都会至少返回 1 个端点（该协议的缺省单端点）。
  *
@@ -1252,8 +1384,12 @@ function expandEndpoints(protocol, masque) {
     for (const ip of ips) {
         // ip 条目本身也过一遍 parseEndpoint：误写成 "ip:端口" 时只取 ip 部分，端口一律以 ports 为准
         const ipOnly = parseEndpoint(ip, fallback.port, fallback).ip;
+        // 含 "/" 的条目按 IPv4 CIDR 随机取一个主机地址；非法 CIDR 回退该协议缺省 IP
+        const resolvedIp = ipOnly.includes("/")
+            ? (randomIpFromCidr(ipOnly) || fallback.ip)
+            : ipOnly;
         for (const port of ports) {
-            endpoints.push(parseEndpoint({ ip: ipOnly, port }, fallback.port, fallback));
+            endpoints.push(parseEndpoint({ ip: resolvedIp, port }, fallback.port, fallback));
         }
     }
     return endpoints;
@@ -1279,6 +1415,100 @@ function uniqueNodeName(used, base) {
         }
     }
     throw new Error(`节点名冲突过多，无法为 ${base} 分配唯一名称`);
+}
+
+// AmneziaWG I1 伪造 DNS A 应答的域名池。
+// 约束：① 域名本身托管在 Cloudflare（A 记录天然是 CF anycast IP，与 WARP 端点同属 CF 网络，
+// 避免「应答指向非 CF IP、流量却发往 CF 端点」的语义矛盾）；② 选国内可正常访问、未被墙的站点，
+// 不使用 google / medium / quora / patreon 等敏感域名；③ IP 取近期真实解析结果。
+const AWG_I1_PROFILES = [
+    { host: "www.cloudflare.com", ips: ["104.16.123.96", "104.16.124.96"] },
+    { host: "www.ifanr.com", ips: ["172.66.132.166", "172.66.140.72"] },
+    { host: "www.made-in-china.com", ips: ["104.18.15.186", "104.18.14.186"] },
+    { host: "www.shopify.com", ips: ["104.18.42.163", "172.64.145.93"] },
+    { host: "www.canva.com", ips: ["104.16.102.112", "104.16.103.112"] },
+    { host: "www.udemy.com", ips: ["104.16.142.237", "104.16.143.237"] },
+    { host: "www.paypal.com", ips: ["104.18.6.168", "104.18.7.168"] },
+    { host: "www.digitalocean.com", ips: ["104.19.174.68", "104.19.173.68"] },
+    { host: "www.namecheap.com", ips: ["104.19.251.10", "104.19.250.10"] },
+    { host: "www.gitlab.com", ips: ["172.65.251.78"] },
+    { host: "www.shein.com", ips: ["104.18.0.237", "104.18.1.237"] },
+];
+// 真实 DNS 应答常见 TTL 档位，避免固定 4186 这种显眼值
+const AWG_I1_TTL = [60, 120, 300, 600, 900, 1800, 3600];
+
+/**
+ * 生成一个 AmneziaWG 混淆参数的结构化取值（不依赖任何输出格式）。
+ *
+ * 取值约束（与 WARP / 标准 WG 兼容性相关，勿随意改动）：
+ *   - s1/s2 固定 0、h1..h4 固定 1..4：保持标准 WireGuard 握手类型字，改了 WARP 服务端不认；
+ *   - jc=4..6、jmin=10..50、jmax=jmin+20..100：落在已验证可用区间内，仅做客户端侧
+ *     握手前垃圾噪声，WARP 服务端丢弃，不参与握手解析；
+ *   - i1：DNS A 应答伪装包（qc=0x8180，RD/RA 置位），从域名池 + TTL 档位中选，
+ *     2 字节 DNS 事务 ID 仍由客户端 `<r 2>` 运行时随机。
+ *
+ * 全部取值由 `${dev.privateKey}|${endpoint.ip}|${endpoint.port}` 的 md5 派生：
+ * 同一节点每次拉订阅结果稳定（可复算、不抖动），不同节点/不同用户各不相同，
+ * 不会出现全网共用一套固定混淆指纹的问题。
+ *
+ * @param {object} dev AmneziaWG 设备记录（需含 privateKey）
+ * @param {{ip: string, port: number}} endpoint 已解析端点
+ * @returns {{jc: number, jmin: number, jmax: number,
+ *            s1: number, s2: number, h1: number, h2: number, h3: number, h4: number,
+ *            i1: string}} 混淆参数字段（YAML 与 Shadowrocket 共用）
+ */
+function awgObfsFields(dev, endpoint) {
+    const seed = md5(`${dev.privateKey}|${endpoint.ip}|${endpoint.port}|awg-obfs`);
+    const pick = (start, span) => parseInt(seed.slice(start, start + 4), 16) % span;
+
+    const jc = 4 + pick(0, 3);               // 4..6
+    const jmin = 10 + pick(4, 41);           // 10..50
+    const jmax = jmin + 20 + pick(8, 81 - jmin); // jmin+20 .. 100
+
+    const profile = AWG_I1_PROFILES[pick(12, AWG_I1_PROFILES.length)];
+    const ip = profile.ips[pick(16, profile.ips.length)].split(".").map(Number);
+    const ttl = AWG_I1_TTL[pick(20, AWG_I1_TTL.length)];
+
+    // 构造 DNS 应答报文（不含开头的 2 字节事务 ID，由 <r 2> 运行时生成）：
+    //   12 字节头（2 字节 ID 运行时补）→ QNAME → QTYPE/QCLASS → 应答（c00c 指针 → QNAME）
+    const pkt = [0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00];
+    for (const label of profile.host.split(".")) {
+        pkt.push(label.length);
+        for (let i = 0; i < label.length; i++) pkt.push(label.charCodeAt(i));
+    }
+    pkt.push(0x00, 0x00, 0x01, 0x00, 0x01);                      // QNAME 结束 + QTYPE=A/QCLASS=IN
+    pkt.push(0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01);                // 应答名指针 + TYPE=A/CLASS=IN
+    pkt.push((ttl >>> 24) & 255, (ttl >>> 16) & 255, (ttl >>> 8) & 255, ttl & 255, 0x00, 0x04);
+    pkt.push(ip[0], ip[1], ip[2], ip[3]);
+    const hex = pkt.map((b) => (b & 255).toString(16).padStart(2, "0")).join("");
+
+    // 结构化结果：YAML（awgObfsOption）与 Shadowrocket（wg:// 的 obfsParam JSON）共用同一套派生，
+    // 避免两处各自取值后发生漂移。
+    return {
+        jc,
+        jmin,
+        jmax,
+        s1: 0,
+        s2: 0,
+        h1: 1,
+        h2: 2,
+        h3: 3,
+        h4: 4,
+        i1: `<r 2><b 0x${hex}>`,
+    };
+}
+
+/**
+ * 生成 amnezia-wg-option 的内联文本（mihomo YAML 用）。
+ * 取值来源见 awgObfsFields；本函数的输出必须保持逐字节稳定。
+ * @param {object} dev AmneziaWG 设备记录（需含 privateKey）
+ * @param {{ip: string, port: number}} endpoint 已解析端点
+ * @returns {string} 可直接嵌入 YAML 的 `{jc: ..., i1: "..."}` 单行文本
+ */
+function awgObfsOption(dev, endpoint) {
+    const f = awgObfsFields(dev, endpoint);
+    return `{jc: ${f.jc}, jmin: ${f.jmin}, jmax: ${f.jmax}, s1: ${f.s1}, s2: ${f.s2}, `
+        + `h1: ${f.h1}, h2: ${f.h2}, h3: ${f.h3}, h4: ${f.h4}, i1: "${f.i1}"}`;
 }
 
 /**
@@ -1308,7 +1538,7 @@ function GetAmneziaWG(dev, endpoint, name = PROTOCOL_AWG) {
         public-key: "${dev.serverPublicKey || WG_SERVER_PUBLIC_KEY}"
         allowed-ips: ${allowed}
         persistent-keepalive: 25
-    amnezia-wg-option: {jc: 6, jmin: 10, jmax: 50, s1: 0, s2: 0, h1: 1, h2: 2, h3: 3, h4: 4, i1: "<r 2><b ${CFG.伪装包}>"}
+    amnezia-wg-option: ${awgObfsOption(dev, target)}
     mtu: ${CFG.mtu}
     udp: true
     remote-dns-resolve: true
@@ -1472,6 +1702,193 @@ function renderMihomoConfig(template, { proxies, nodeNames }) {
 function 生成完整配置(wg, masque) {
     const { proxies, nodeNames } = 生成proxies(wg, masque);
     return renderMihomoConfig(MIHOMO_TEMPLATE, { proxies, nodeNames });
+}
+
+/* ---------------------------------------------------------------------------
+ * 8.1 Shadowrocket（小火箭）订阅：wg:// / masque:// 导入链接
+ *
+ * 链接格式与编码规范见 demo/shadowrocket-import-formats.md。要点：
+ *   - 节点顺序 / 数量 / 命名与 mihomo 节点完全一致（同一套 expandEndpoints + uniqueNodeName）；
+ *   - AmneziaWG：wg://host:port?...&obfs=amneziawg&obfsParam=<URL 编码 JSON>&flag=CDN#名称
+ *   - MASQUE：masque://host:port?...&flag=CDN#名称，H2（network h2）必须带 h2=1，H3 绝不带；
+ *   - 编码按真机导出风格：+ → %2B、= → %3D，而 / , : 保持原样（见 encodeSrValue）。
+ * ------------------------------------------------------------------------- */
+
+/** Shadowrocket 隧道内固定地址（与 YAML 节点 `ip: 172.16.0.2` 一致，链接里不写 /32）。 */
+const SR_TUNNEL_IP = "172.16.0.2";
+/** Shadowrocket 链接固定字段：保活秒数（对应 YAML persistent-keepalive）。 */
+const SR_KEEPALIVE = 25;
+/** Shadowrocket 链接固定字段：reserved（源配置未写时真机导出自动带 0,0,0）。 */
+const SR_RESERVED = "0,0,0";
+/** Shadowrocket 链接固定字段：拥塞控制算法（对应 YAML congestion-controller: bbr）。 */
+const SR_CONGESTION = "bbr";
+/** 小火箭自动附加的节点标记（真机导出为 CDN）。 */
+const SR_FLAG = "CDN";
+/** obfsParam 里真机自动补齐的两个布尔字段（源配置没有，按真机默认 "false" 写入）。 */
+const SR_AWG_RANDOM_TRAILERS = "false";
+const SR_AWG_DISABLE_COOKIES = "false";
+
+/**
+ * Shadowrocket 真机导出风格的 query 值编码。
+ *
+ * 与标准 encodeURIComponent 的差异（见 demo 第 3 节）：
+ *   - `+` → `%2B`、`=` → `%3D`（base64 与 query 语义都必须转义）；
+ *   - `{` `}` `"` `<` `>` 空格 → `%7B` `%7D` `%22` `%3C` `%3E` `%20`（obfsParam JSON 需要）；
+ *   - 但 `/`、`,`、`:` **保持原样**：base64 里的 `/`、`dns`/`reserved` 的逗号分隔、
+ *     `uri=https://...` 的冒号与斜杠都按真机导出不转义（全量转义会被小火箭拒绝导入）。
+ *
+ * 实现方式：先做标准 encodeURIComponent，再把这三类被转义掉的字符精确还原。
+ * @param {unknown} value 原始值（内部转字符串）
+ * @returns {string} 可直接拼进 query 的编码结果
+ */
+function encodeSrValue(value) {
+    return encodeURIComponent(String(value === null || value === undefined ? "" : value))
+        .replace(/%2F/g, "/")
+        .replace(/%2C/g, ",")
+        .replace(/%3A/g, ":");
+}
+
+/**
+ * 把已解析端点格式化成链接里的 host:port（IPv6 字面量要加方括号）。
+ * @param {{ip: string, port: number}} endpoint 已解析端点
+ * @returns {string} 形如 "162.159.192.185:2408" 或 "[2606:4700::1]:2408"
+ */
+function srHostPort(endpoint) {
+    const host = String(endpoint.ip);
+    return `${host.includes(":") ? `[${host}]` : host}:${endpoint.port}`;
+}
+
+/**
+ * 生成一条 AmneziaWG 的 Shadowrocket 导入链接（wg://）。
+ *
+ * 字段来源：publicKey = 服务端公钥（dev.serverPublicKey 或内置兜底），privateKey = 本机私钥，
+ * ip 固定 172.16.0.2（不带 /32），mtu/dns 取 CFG，keepalive 25、udp=1、reserved=0,0,0、
+ * obfs=amneziawg、flag=CDN。obfsParam 为 awgObfsFields 产物序列化后的 JSON 再 URL 编码，
+ * 所有值都是字符串（h1..h4 单值写 "1".."4"，i1 原样保留）。
+ *
+ * @param {object} dev AmneziaWG 设备记录（需含 privateKey）
+ * @param {{ip: string, port: number}} endpoint 已解析端点
+ * @param {string} name 节点名（链接 #片段，URL 编码后写入）
+ * @returns {string} wg:// 链接
+ * @throws {Error} 私钥非法时（由 assertWgPrivateKey 抛出，与 YAML 路径一致）
+ */
+function shadowrocketWgLink(dev, endpoint, name) {
+    // 与 GetAmneziaWG 走同一道校验：坏凭证在两种订阅里同样抛错（/sub 会兜底成 404）
+    assertWgPrivateKey(dev.privateKey);
+
+    const fallback = defaultEndpoint(PROTOCOL_AWG, undefined);
+    const target = parseEndpoint(endpoint, fallback.port, fallback);
+    const fields = awgObfsFields(dev, target);
+
+    const obfsParam = encodeSrValue(JSON.stringify({
+        jc: String(fields.jc),
+        jmin: String(fields.jmin),
+        jmax: String(fields.jmax),
+        s1: String(fields.s1),
+        s2: String(fields.s2),
+        h1: String(fields.h1),
+        h2: String(fields.h2),
+        h3: String(fields.h3),
+        h4: String(fields.h4),
+        i1: String(fields.i1),
+        random_trailers: SR_AWG_RANDOM_TRAILERS,
+        disable_cookies: SR_AWG_DISABLE_COOKIES,
+    }));
+
+    const query = [
+        `publicKey=${encodeSrValue(dev.serverPublicKey || WG_SERVER_PUBLIC_KEY)}`,
+        `privateKey=${encodeSrValue(dev.privateKey)}`,
+        `ip=${SR_TUNNEL_IP}`,
+        `mtu=${CFG.mtu}`,
+        `dns=${encodeSrValue(CFG.dns.join(","))}`,
+        `keepalive=${SR_KEEPALIVE}`,
+        "udp=1",
+        `reserved=${SR_RESERVED}`,
+        "obfs=amneziawg",
+        `obfsParam=${obfsParam}`,
+        `flag=${SR_FLAG}`,
+    ];
+    return `wg://${srHostPort(target)}?${query.join("&")}#${encodeURIComponent(String(name))}`;
+}
+
+/**
+ * 生成一条 MASQUE 的 Shadowrocket 导入链接（masque://）。
+ *
+ * @param {object} dev MASQUE 设备记录（需含 publicKey）
+ * @param {{ip: string, port: number}} endpoint 已解析端点
+ * @param {string} name 节点名（链接 #片段，URL 编码后写入）
+ * @param {"h2"|"quic"} network 传输网络：h2 带 `h2=1`，quic（H3）绝不带
+ * @returns {string} masque:// 链接
+ * @throws {Error} 设备缺少边缘公钥时（与 masqueNode 同一道校验）
+ */
+function shadowrocketMasqueLink(dev, endpoint, name, network) {
+    if (!dev || !dev.publicKey) throw new Error("MASQUE 设备缺少边缘公钥，无法 pinning");
+    const protocol = network === "h2" ? PROTOCOL_H2 : PROTOCOL_H3;
+    const fallback = defaultEndpoint(protocol, dev);
+    const target = parseEndpoint(endpoint, fallback.port, fallback);
+
+    // ip 只写 IPv4，去掉 /32 等掩码；设备记录缺地址时回退隧道固定地址
+    const ipText = String(dev.addressV4 || "").split("/")[0].trim();
+    const ip = ipText || SR_TUNNEL_IP;
+
+    const query = [
+        `publicKey=${encodeSrValue(pemToB64Der(dev.publicKey))}`,
+        `privateKey=${encodeSrValue(pemToB64Der(dev.privateKey))}`,
+        `ip=${ip}`,
+        `mtu=${CFG.mtu}`,
+        `dns=${encodeSrValue(CFG.dns.join(","))}`,
+        "udp=1",
+        `cc=${SR_CONGESTION}`,
+        `sni=${encodeSrValue(随机SNI域名())}`,
+        `uri=${encodeSrValue(EDGE_URI)}`,
+    ];
+    // H2 必须带 h2=1（放在 uri 之后、flag 之前）；H3 是默认模式，带了这个参数反而会按 TCP 去连
+    if (network === "h2") query.push("h2=1");
+    query.push(`flag=${SR_FLAG}`);
+    return `masque://${srHostPort(target)}?${query.join("&")}#${encodeURIComponent(String(name))}`;
+}
+
+/**
+ * 生成全部节点的 Shadowrocket 导入链接。
+ *
+ * 节点顺序 / 数量 / 命名与 mihomo 节点完全一致：按 PROTOCOL_ORDER
+ * （AmneziaWG → MASQUE_H2 → MASQUE_H3）逐协议 expandEndpoints，
+ * 名称 `${protocol}-${index+1}` 并经 uniqueNodeName 去重（同一份 Set 语义）。
+ *
+ * @param {object} wg AmneziaWG 设备记录（KV warp:wg:v1）
+ * @param {object} masque MASQUE 设备记录（KV warp:masque:v1）
+ * @returns {string[]} 链接数组，顺序与 mihomo 订阅里的节点顺序一致
+ */
+function 生成Shadowrocket链接(wg, masque) {
+    const used = new Set();
+    const links = [];
+
+    for (const protocol of PROTOCOL_ORDER) {
+        expandEndpoints(protocol, masque).forEach((endpoint, index) => {
+            const name = uniqueNodeName(used, `${protocol}-${index + 1}`);
+            if (protocol === PROTOCOL_AWG) {
+                links.push(shadowrocketWgLink(wg, endpoint, name));
+            } else {
+                links.push(shadowrocketMasqueLink(
+                    masque, endpoint, name, protocol === PROTOCOL_H2 ? "h2" : "quic"));
+            }
+        });
+    }
+    return links;
+}
+
+/**
+ * 生成 Shadowrocket 标准订阅正文：每条链接一行，整体做标准 Base64（非 URL-safe）。
+ * 节点顺序 / 数量 / 命名与 mihomo 订阅一致；与 YAML 路径同理，端点 CIDR 取址与 MASQUE 的
+ * `sni` 每次请求各自随机，因此正文不逐字节可复算（无时间戳字段）。
+ * @param {object} wg AmneziaWG 设备记录
+ * @param {object} masque MASQUE 设备记录
+ * @returns {string} Base64 订阅正文（UTF-8 安全）
+ */
+function 生成Shadowrocket订阅(wg, masque) {
+    const links = 生成Shadowrocket链接(wg, masque);
+    if (!links.length) throw new Error("shadowrocket subscription is empty");
+    return b64(te.encode(links.join("\n")));
 }
 
 /* ============================================================================
@@ -1951,7 +2368,18 @@ async function handleKeys(env) {
     return json({ ok: true, wg: wg || null, masque: masque || null });
 }
 
-async function handleSub(env, url) {
+/**
+ * 按请求 UA 判断是否为 Shadowrocket（小火箭）客户端。
+ * 判定规则：UA 全小写后包含 "shadowrocket"（小火箭拉订阅时的 UA 含该词）。
+ * 其它任何 UA（空 UA、浏览器、mihomo、curl 等）一律按 Clash/mihomo 订阅返回。
+ * @param {string} ua 请求 User-Agent 原文（可为空串）
+ * @returns {boolean} true 表示应返回 Shadowrocket 订阅正文
+ */
+function isShadowrocketUa(ua) {
+    return String(ua === null || ua === undefined ? "" : ua).toLowerCase().includes("shadowrocket");
+}
+
+async function handleSub(env, url, ua) {
     if (!env || !env.KV) return subNotFound();
     // 必须先出现非空的 token 参数，才允许读取 KV，避免被爬虫爆破 KV 空间
     if (!url.searchParams.has("token")) return subNotFound();
@@ -1964,12 +2392,17 @@ async function handleSub(env, url) {
     const masque = await kvJson(env, KV_MASQUE);
     if (!wg || !masque) return subNotFound();
 
+    // UA 分流：小火箭返回 wg:// / masque:// 链接的 Base64 列表；其余一律 mihomo YAML
+    const shadowrocket = isShadowrocketUa(ua);
     let body = "";
     try {
-        body = 生成完整配置(wg, masque);
+        body = shadowrocket ? 生成Shadowrocket订阅(wg, masque) : 生成完整配置(wg, masque);
     } catch {
         // 凭证损坏同样不给提示，避免暴露内部状态
         return subNotFound();
+    }
+    if (shadowrocket) {
+        return new Response(body, { status: 200, headers: TEXT_HEADERS });
     }
     return new Response(body, {
         status: 200,
@@ -1999,7 +2432,7 @@ export default {
             /* ---- 订阅：唯一免鉴权但需要 token ---- */
             if (pathname === "/sub") {
                 if (method !== "GET" && method !== "HEAD") return subNotFound();
-                return await handleSub(env, url);
+                return await handleSub(env, url, ua);
             }
 
             /* ---- 登录页 / ---- */
@@ -2100,6 +2533,9 @@ export {
     生成完整配置,
     renderMihomoConfig,
     safeEqual,
+    // Shadowrocket（小火箭）订阅：供自检 / 测试复用，与 /sub 的 UA 分流共用同一份实现
+    生成Shadowrocket订阅,
+    生成Shadowrocket链接,
     // 节点生成与端点解析：供自检脚本直接验证 IP / 端口导入能力
     GetAmneziaWG,
     GetMASQUEH3,
