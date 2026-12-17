@@ -23,7 +23,7 @@
 
 ---
 
-## 2. ⚙️ 手动部署
+## 2. ⚙️ Worker 手动部署
 
 1. 部署 CF Worker：
    - 在 CF Worker 控制台中创建一个新的 Worker。
@@ -39,6 +39,22 @@
 
 3. 访问后台：
    - 访问 `https://warp.google.com` 输入管理员密码即可登录后台。
+
+### 🛠 Pages 上传 部署方法 
+
+1. 部署 CF Pages：
+   - 下载 [main.zip](https://github.com/CMToolbox/Warp.yaml/archive/refs/heads/main.zip) 文件，并点上 Star !!!
+   - 点击前往 [CF Pages 部署页](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create/pages)，选择 `上传资产`后，为你的项目取名后点击 `创建项目`，然后上传你下载好的 [main.zip](https://github.com/CMToolbox/Warp.yaml/archive/refs/heads/main.zip) 文件后点击 `部署站点`。
+   - 部署完成后点击 `继续处理站点` 后，选择 `设置` > `+ 添加`。
+     变量名称填写**ADMIN**，值则为你的管理员密码，后点击 `保存`即可。
+
+2. 绑定 KV 命名空间：
+   - 在 `设置`选项卡中选择 `绑定` > `+ 添加` > `KV 命名空间`，然后选择一个已有的命名空间或创建一个新的命名空间进行绑定。
+   - `变量名称`填写**KV**，然后点击 `保存`。
+   - 点击右上角 `创建新部署` 后，重新上传 [main.zip](https://github.com/CMToolbox/Warp.yaml/archive/refs/heads/main.zip) 文件后点击 `保存并部署` 即可。
+
+3. 访问后台：
+   - 访问 `https://warp.pages.dev` 输入管理员密码即可登录后台。
 
 ---
 
