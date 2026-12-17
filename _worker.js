@@ -43,6 +43,8 @@ const DEFAULT_RAW_BASE =
 const REG_PROXIES = [
     "https://api-cloudflareclient-com.cmliussss.net",
     "https://api-cloudflareclient-com.cmliussss.com",
+    "https://g-api-cloudflareclient-com.090227.xyz",
+    "https://f-api-cloudflareclient-com.090227.xyz",
 ];
 
 // 注册端点降级链：path 与 ver（CF-Client-Version）必须严格对应，否则直接被拒。
@@ -574,7 +576,18 @@ async function regCall(path, method, body, token, stats) {
                 continue;                        // 该版本端点不可用：换下一个版本端点
             }
             try {
-                return JSON.parse(bodyText);
+                const parsed = JSON.parse(bodyText);
+                // 旧版端点（/v0i1909051800）把设备包在 { result: {...} } 里，统一拆平；
+                // 现代版本端点是扁平对象，原样返回。
+                const data = parsed && typeof parsed === "object"
+                    && parsed.result && typeof parsed.result === "object"
+                    ? parsed.result
+                    : parsed;
+                // 最小结构校验：不合格就当作该版本端点失败，继续降级链，避免写入空凭证。
+                // PATCH 响应不含 token，故仅 POST（token 为空）时要求 token。
+                if (!data || typeof data !== "object" || !data.id) continue;
+                if (!token && !data.token) continue;
+                return data;
             } catch {
                 // 响应不是 JSON：换下一个版本端点继续尝试
             }
