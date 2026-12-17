@@ -96,6 +96,11 @@ npx wrangler deploy
 - **复制链接**：粘到客户端里
 - **右侧二维码**：手机扫一下直接导入
 - **导入 Clash**：尝试用 `clash://install-config?...` 唤起本机 Clash 客户端
+- **导入小火箭**：尝试用 `shadowrocket://add/sub://...` 唤起 Shadowrocket（小火箭）添加订阅
+
+同一条订阅地址会按请求的 User-Agent 自动分流：UA 小写包含 `shadowrocket` 时返回**小火箭专用订阅**
+（`wg://` / `masque://` 导入链接的 Base64 列表），其它任何 UA 返回 mihomo YAML，两套内容节点一一对应，
+因此面板里两个导入按钮用的都是同一个订阅地址，不需要分别复制。
 
 把链接粘进 mihomo 内核的客户端（Clash Verge Rev / FlClash / OpenClash 等，**内核需 ≥ v1.18**）。
 默认策略组「节点选择」会走「自动选择」（自动测速挑最快），也可以手动指定某个节点。
@@ -214,7 +219,7 @@ profile-update-interval: 24
 | POST | `/api/subtoken/reset` | 是 | 重新生成订阅 token |
 | POST | `/api/reg` | 是 | 注册凭证（`stage`: `wg` / `masque` / `all`） |
 | GET | `/api/keys` | 是 | 导出完整凭证（**唯一含私钥的接口**） |
-| GET | `/sub?token=...` | token | mihomo 订阅；token 缺失/错误一律 404，不返回任何提示 |
+| GET | `/sub?token=...` | token | 订阅配置；token 缺失/错误一律 404，不返回任何提示。按请求 UA 分流：UA 小写包含 `shadowrocket` 返回小火箭订阅（`wg://` / `masque://` 链接的 Base64 列表，`text/plain`），其余 UA 返回 mihomo YAML |
 | GET | `/admin` | 是 | 301 → `/admin/` |
 | GET | `/admin/*` | 是 | 反代 `ADMIN_RAW_BASE` 的静态资源（缓存 300s） |
 

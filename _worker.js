@@ -25,7 +25,7 @@
  *   POST /api/subtoken/reset  重置订阅 token
  *   POST /api/reg             注册 WARP 凭证
  *   GET  /api/keys            导出完整凭证（含私钥，仅管理员）
- *   GET  /sub?token=...       订阅配置
+ *   GET  /sub?token=...       订阅配置（按 UA 分流：UA 含 shadowrocket 返回小火箭订阅，其余返回 mihomo YAML）
  *   GET  /admin               301 -> /admin/
  *   GET  /admin/*             反代管理页静态资源
  * ========================================================================== */
@@ -159,7 +159,21 @@ function md5(input) {
 
 /* ------------------------------ 3. 小工具 ------------------------------ */
 
-const b64 = (u8) => btoa(String.fromCharCode(...u8));
+/**
+ * 字节数组 → 标准 Base64（非 URL-safe）。
+ * 用分块的 String.fromCharCode 而不是 `...u8` 展开：整份订阅正文可达数十 KB，
+ * 一次性展开参数会触碰引擎的参数个数 / 调用栈上限。
+ * @param {Uint8Array} u8 字节数组
+ * @returns {string} Base64 文本
+ */
+const b64 = (u8) => {
+    const CHUNK = 0x8000;
+    let bin = "";
+    for (let i = 0; i < u8.length; i += CHUNK) {
+        bin += String.fromCharCode.apply(null, u8.subarray(i, i + CHUNK));
+    }
+    return btoa(bin);
+};
 const ub64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 const b64url = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 
@@ -1424,7 +1438,7 @@ const AWG_I1_PROFILES = [
 const AWG_I1_TTL = [60, 120, 300, 600, 900, 1800, 3600];
 
 /**
- * 生成一份 AmneziaWG 混淆参数（amnezia-wg-option 内联文本）。
+ * 生成一个 AmneziaWG 混淆参数的结构化取值（不依赖任何输出格式）。
  *
  * 取值约束（与 WARP / 标准 WG 兼容性相关，勿随意改动）：
  *   - s1/s2 固定 0、h1..h4 固定 1..4：保持标准 WireGuard 握手类型字，改了 WARP 服务端不认；
@@ -1439,9 +1453,11 @@ const AWG_I1_TTL = [60, 120, 300, 600, 900, 1800, 3600];
  *
  * @param {object} dev AmneziaWG 设备记录（需含 privateKey）
  * @param {{ip: string, port: number}} endpoint 已解析端点
- * @returns {string} 可直接嵌入 YAML 的 `{jc: ..., i1: "..."}` 单行文本
+ * @returns {{jc: number, jmin: number, jmax: number,
+ *            s1: number, s2: number, h1: number, h2: number, h3: number, h4: number,
+ *            i1: string}} 混淆参数字段（YAML 与 Shadowrocket 共用）
  */
-function awgObfsOption(dev, endpoint) {
+function awgObfsFields(dev, endpoint) {
     const seed = md5(`${dev.privateKey}|${endpoint.ip}|${endpoint.port}|awg-obfs`);
     const pick = (start, span) => parseInt(seed.slice(start, start + 4), 16) % span;
 
@@ -1466,7 +1482,33 @@ function awgObfsOption(dev, endpoint) {
     pkt.push(ip[0], ip[1], ip[2], ip[3]);
     const hex = pkt.map((b) => (b & 255).toString(16).padStart(2, "0")).join("");
 
-    return `{jc: ${jc}, jmin: ${jmin}, jmax: ${jmax}, s1: 0, s2: 0, h1: 1, h2: 2, h3: 3, h4: 4, i1: "<r 2><b 0x${hex}>"}`;
+    // 结构化结果：YAML（awgObfsOption）与 Shadowrocket（wg:// 的 obfsParam JSON）共用同一套派生，
+    // 避免两处各自取值后发生漂移。
+    return {
+        jc,
+        jmin,
+        jmax,
+        s1: 0,
+        s2: 0,
+        h1: 1,
+        h2: 2,
+        h3: 3,
+        h4: 4,
+        i1: `<r 2><b 0x${hex}>`,
+    };
+}
+
+/**
+ * 生成 amnezia-wg-option 的内联文本（mihomo YAML 用）。
+ * 取值来源见 awgObfsFields；本函数的输出必须保持逐字节稳定。
+ * @param {object} dev AmneziaWG 设备记录（需含 privateKey）
+ * @param {{ip: string, port: number}} endpoint 已解析端点
+ * @returns {string} 可直接嵌入 YAML 的 `{jc: ..., i1: "..."}` 单行文本
+ */
+function awgObfsOption(dev, endpoint) {
+    const f = awgObfsFields(dev, endpoint);
+    return `{jc: ${f.jc}, jmin: ${f.jmin}, jmax: ${f.jmax}, s1: ${f.s1}, s2: ${f.s2}, `
+        + `h1: ${f.h1}, h2: ${f.h2}, h3: ${f.h3}, h4: ${f.h4}, i1: "${f.i1}"}`;
 }
 
 /**
@@ -1660,6 +1702,193 @@ function renderMihomoConfig(template, { proxies, nodeNames }) {
 function 生成完整配置(wg, masque) {
     const { proxies, nodeNames } = 生成proxies(wg, masque);
     return renderMihomoConfig(MIHOMO_TEMPLATE, { proxies, nodeNames });
+}
+
+/* ---------------------------------------------------------------------------
+ * 8.1 Shadowrocket（小火箭）订阅：wg:// / masque:// 导入链接
+ *
+ * 链接格式与编码规范见 demo/shadowrocket-import-formats.md。要点：
+ *   - 节点顺序 / 数量 / 命名与 mihomo 节点完全一致（同一套 expandEndpoints + uniqueNodeName）；
+ *   - AmneziaWG：wg://host:port?...&obfs=amneziawg&obfsParam=<URL 编码 JSON>&flag=CDN#名称
+ *   - MASQUE：masque://host:port?...&flag=CDN#名称，H2（network h2）必须带 h2=1，H3 绝不带；
+ *   - 编码按真机导出风格：+ → %2B、= → %3D，而 / , : 保持原样（见 encodeSrValue）。
+ * ------------------------------------------------------------------------- */
+
+/** Shadowrocket 隧道内固定地址（与 YAML 节点 `ip: 172.16.0.2` 一致，链接里不写 /32）。 */
+const SR_TUNNEL_IP = "172.16.0.2";
+/** Shadowrocket 链接固定字段：保活秒数（对应 YAML persistent-keepalive）。 */
+const SR_KEEPALIVE = 25;
+/** Shadowrocket 链接固定字段：reserved（源配置未写时真机导出自动带 0,0,0）。 */
+const SR_RESERVED = "0,0,0";
+/** Shadowrocket 链接固定字段：拥塞控制算法（对应 YAML congestion-controller: bbr）。 */
+const SR_CONGESTION = "bbr";
+/** 小火箭自动附加的节点标记（真机导出为 CDN）。 */
+const SR_FLAG = "CDN";
+/** obfsParam 里真机自动补齐的两个布尔字段（源配置没有，按真机默认 "false" 写入）。 */
+const SR_AWG_RANDOM_TRAILERS = "false";
+const SR_AWG_DISABLE_COOKIES = "false";
+
+/**
+ * Shadowrocket 真机导出风格的 query 值编码。
+ *
+ * 与标准 encodeURIComponent 的差异（见 demo 第 3 节）：
+ *   - `+` → `%2B`、`=` → `%3D`（base64 与 query 语义都必须转义）；
+ *   - `{` `}` `"` `<` `>` 空格 → `%7B` `%7D` `%22` `%3C` `%3E` `%20`（obfsParam JSON 需要）；
+ *   - 但 `/`、`,`、`:` **保持原样**：base64 里的 `/`、`dns`/`reserved` 的逗号分隔、
+ *     `uri=https://...` 的冒号与斜杠都按真机导出不转义（全量转义会被小火箭拒绝导入）。
+ *
+ * 实现方式：先做标准 encodeURIComponent，再把这三类被转义掉的字符精确还原。
+ * @param {unknown} value 原始值（内部转字符串）
+ * @returns {string} 可直接拼进 query 的编码结果
+ */
+function encodeSrValue(value) {
+    return encodeURIComponent(String(value === null || value === undefined ? "" : value))
+        .replace(/%2F/g, "/")
+        .replace(/%2C/g, ",")
+        .replace(/%3A/g, ":");
+}
+
+/**
+ * 把已解析端点格式化成链接里的 host:port（IPv6 字面量要加方括号）。
+ * @param {{ip: string, port: number}} endpoint 已解析端点
+ * @returns {string} 形如 "162.159.192.185:2408" 或 "[2606:4700::1]:2408"
+ */
+function srHostPort(endpoint) {
+    const host = String(endpoint.ip);
+    return `${host.includes(":") ? `[${host}]` : host}:${endpoint.port}`;
+}
+
+/**
+ * 生成一条 AmneziaWG 的 Shadowrocket 导入链接（wg://）。
+ *
+ * 字段来源：publicKey = 服务端公钥（dev.serverPublicKey 或内置兜底），privateKey = 本机私钥，
+ * ip 固定 172.16.0.2（不带 /32），mtu/dns 取 CFG，keepalive 25、udp=1、reserved=0,0,0、
+ * obfs=amneziawg、flag=CDN。obfsParam 为 awgObfsFields 产物序列化后的 JSON 再 URL 编码，
+ * 所有值都是字符串（h1..h4 单值写 "1".."4"，i1 原样保留）。
+ *
+ * @param {object} dev AmneziaWG 设备记录（需含 privateKey）
+ * @param {{ip: string, port: number}} endpoint 已解析端点
+ * @param {string} name 节点名（链接 #片段，URL 编码后写入）
+ * @returns {string} wg:// 链接
+ * @throws {Error} 私钥非法时（由 assertWgPrivateKey 抛出，与 YAML 路径一致）
+ */
+function shadowrocketWgLink(dev, endpoint, name) {
+    // 与 GetAmneziaWG 走同一道校验：坏凭证在两种订阅里同样抛错（/sub 会兜底成 404）
+    assertWgPrivateKey(dev.privateKey);
+
+    const fallback = defaultEndpoint(PROTOCOL_AWG, undefined);
+    const target = parseEndpoint(endpoint, fallback.port, fallback);
+    const fields = awgObfsFields(dev, target);
+
+    const obfsParam = encodeSrValue(JSON.stringify({
+        jc: String(fields.jc),
+        jmin: String(fields.jmin),
+        jmax: String(fields.jmax),
+        s1: String(fields.s1),
+        s2: String(fields.s2),
+        h1: String(fields.h1),
+        h2: String(fields.h2),
+        h3: String(fields.h3),
+        h4: String(fields.h4),
+        i1: String(fields.i1),
+        random_trailers: SR_AWG_RANDOM_TRAILERS,
+        disable_cookies: SR_AWG_DISABLE_COOKIES,
+    }));
+
+    const query = [
+        `publicKey=${encodeSrValue(dev.serverPublicKey || WG_SERVER_PUBLIC_KEY)}`,
+        `privateKey=${encodeSrValue(dev.privateKey)}`,
+        `ip=${SR_TUNNEL_IP}`,
+        `mtu=${CFG.mtu}`,
+        `dns=${encodeSrValue(CFG.dns.join(","))}`,
+        `keepalive=${SR_KEEPALIVE}`,
+        "udp=1",
+        `reserved=${SR_RESERVED}`,
+        "obfs=amneziawg",
+        `obfsParam=${obfsParam}`,
+        `flag=${SR_FLAG}`,
+    ];
+    return `wg://${srHostPort(target)}?${query.join("&")}#${encodeURIComponent(String(name))}`;
+}
+
+/**
+ * 生成一条 MASQUE 的 Shadowrocket 导入链接（masque://）。
+ *
+ * @param {object} dev MASQUE 设备记录（需含 publicKey）
+ * @param {{ip: string, port: number}} endpoint 已解析端点
+ * @param {string} name 节点名（链接 #片段，URL 编码后写入）
+ * @param {"h2"|"quic"} network 传输网络：h2 带 `h2=1`，quic（H3）绝不带
+ * @returns {string} masque:// 链接
+ * @throws {Error} 设备缺少边缘公钥时（与 masqueNode 同一道校验）
+ */
+function shadowrocketMasqueLink(dev, endpoint, name, network) {
+    if (!dev || !dev.publicKey) throw new Error("MASQUE 设备缺少边缘公钥，无法 pinning");
+    const protocol = network === "h2" ? PROTOCOL_H2 : PROTOCOL_H3;
+    const fallback = defaultEndpoint(protocol, dev);
+    const target = parseEndpoint(endpoint, fallback.port, fallback);
+
+    // ip 只写 IPv4，去掉 /32 等掩码；设备记录缺地址时回退隧道固定地址
+    const ipText = String(dev.addressV4 || "").split("/")[0].trim();
+    const ip = ipText || SR_TUNNEL_IP;
+
+    const query = [
+        `publicKey=${encodeSrValue(pemToB64Der(dev.publicKey))}`,
+        `privateKey=${encodeSrValue(pemToB64Der(dev.privateKey))}`,
+        `ip=${ip}`,
+        `mtu=${CFG.mtu}`,
+        `dns=${encodeSrValue(CFG.dns.join(","))}`,
+        "udp=1",
+        `cc=${SR_CONGESTION}`,
+        `sni=${encodeSrValue(随机SNI域名())}`,
+        `uri=${encodeSrValue(EDGE_URI)}`,
+    ];
+    // H2 必须带 h2=1（放在 uri 之后、flag 之前）；H3 是默认模式，带了这个参数反而会按 TCP 去连
+    if (network === "h2") query.push("h2=1");
+    query.push(`flag=${SR_FLAG}`);
+    return `masque://${srHostPort(target)}?${query.join("&")}#${encodeURIComponent(String(name))}`;
+}
+
+/**
+ * 生成全部节点的 Shadowrocket 导入链接。
+ *
+ * 节点顺序 / 数量 / 命名与 mihomo 节点完全一致：按 PROTOCOL_ORDER
+ * （AmneziaWG → MASQUE_H2 → MASQUE_H3）逐协议 expandEndpoints，
+ * 名称 `${protocol}-${index+1}` 并经 uniqueNodeName 去重（同一份 Set 语义）。
+ *
+ * @param {object} wg AmneziaWG 设备记录（KV warp:wg:v1）
+ * @param {object} masque MASQUE 设备记录（KV warp:masque:v1）
+ * @returns {string[]} 链接数组，顺序与 mihomo 订阅里的节点顺序一致
+ */
+function 生成Shadowrocket链接(wg, masque) {
+    const used = new Set();
+    const links = [];
+
+    for (const protocol of PROTOCOL_ORDER) {
+        expandEndpoints(protocol, masque).forEach((endpoint, index) => {
+            const name = uniqueNodeName(used, `${protocol}-${index + 1}`);
+            if (protocol === PROTOCOL_AWG) {
+                links.push(shadowrocketWgLink(wg, endpoint, name));
+            } else {
+                links.push(shadowrocketMasqueLink(
+                    masque, endpoint, name, protocol === PROTOCOL_H2 ? "h2" : "quic"));
+            }
+        });
+    }
+    return links;
+}
+
+/**
+ * 生成 Shadowrocket 标准订阅正文：每条链接一行，整体做标准 Base64（非 URL-safe）。
+ * 节点顺序 / 数量 / 命名与 mihomo 订阅一致；与 YAML 路径同理，端点 CIDR 取址与 MASQUE 的
+ * `sni` 每次请求各自随机，因此正文不逐字节可复算（无时间戳字段）。
+ * @param {object} wg AmneziaWG 设备记录
+ * @param {object} masque MASQUE 设备记录
+ * @returns {string} Base64 订阅正文（UTF-8 安全）
+ */
+function 生成Shadowrocket订阅(wg, masque) {
+    const links = 生成Shadowrocket链接(wg, masque);
+    if (!links.length) throw new Error("shadowrocket subscription is empty");
+    return b64(te.encode(links.join("\n")));
 }
 
 /* ============================================================================
@@ -2139,7 +2368,18 @@ async function handleKeys(env) {
     return json({ ok: true, wg: wg || null, masque: masque || null });
 }
 
-async function handleSub(env, url) {
+/**
+ * 按请求 UA 判断是否为 Shadowrocket（小火箭）客户端。
+ * 判定规则：UA 全小写后包含 "shadowrocket"（小火箭拉订阅时的 UA 含该词）。
+ * 其它任何 UA（空 UA、浏览器、mihomo、curl 等）一律按 Clash/mihomo 订阅返回。
+ * @param {string} ua 请求 User-Agent 原文（可为空串）
+ * @returns {boolean} true 表示应返回 Shadowrocket 订阅正文
+ */
+function isShadowrocketUa(ua) {
+    return String(ua === null || ua === undefined ? "" : ua).toLowerCase().includes("shadowrocket");
+}
+
+async function handleSub(env, url, ua) {
     if (!env || !env.KV) return subNotFound();
     // 必须先出现非空的 token 参数，才允许读取 KV，避免被爬虫爆破 KV 空间
     if (!url.searchParams.has("token")) return subNotFound();
@@ -2152,12 +2392,17 @@ async function handleSub(env, url) {
     const masque = await kvJson(env, KV_MASQUE);
     if (!wg || !masque) return subNotFound();
 
+    // UA 分流：小火箭返回 wg:// / masque:// 链接的 Base64 列表；其余一律 mihomo YAML
+    const shadowrocket = isShadowrocketUa(ua);
     let body = "";
     try {
-        body = 生成完整配置(wg, masque);
+        body = shadowrocket ? 生成Shadowrocket订阅(wg, masque) : 生成完整配置(wg, masque);
     } catch {
         // 凭证损坏同样不给提示，避免暴露内部状态
         return subNotFound();
+    }
+    if (shadowrocket) {
+        return new Response(body, { status: 200, headers: TEXT_HEADERS });
     }
     return new Response(body, {
         status: 200,
@@ -2187,7 +2432,7 @@ export default {
             /* ---- 订阅：唯一免鉴权但需要 token ---- */
             if (pathname === "/sub") {
                 if (method !== "GET" && method !== "HEAD") return subNotFound();
-                return await handleSub(env, url);
+                return await handleSub(env, url, ua);
             }
 
             /* ---- 登录页 / ---- */
@@ -2288,6 +2533,9 @@ export {
     生成完整配置,
     renderMihomoConfig,
     safeEqual,
+    // Shadowrocket（小火箭）订阅：供自检 / 测试复用，与 /sub 的 UA 分流共用同一份实现
+    生成Shadowrocket订阅,
+    生成Shadowrocket链接,
     // 节点生成与端点解析：供自检脚本直接验证 IP / 端口导入能力
     GetAmneziaWG,
     GetMASQUEH3,
