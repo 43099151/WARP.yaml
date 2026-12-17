@@ -7,7 +7,7 @@
 
 ---
 
-## 1. 🚀 一键部署
+### 🚀 一键部署
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/CMToolbox/WARP.yaml)
 
@@ -23,24 +23,40 @@
 
 ---
 
-## 2. ⚙️ 手动部署
+### ⚙️ Worker 手动部署
 
 1. 部署 CF Worker：
    - 在 CF Worker 控制台中创建一个新的 Worker。
    - 将 [worker.js](https://github.com/CMToolbox/Warp.yaml/blob/main/_worker.js) 的内容粘贴到 Worker 编辑器中。
-   - 在左侧的 `设置`选项卡中，选择 `变量` > `添加变量`。
+   - 在 `设置`选项卡中，选择 `+ 添加变量`。
+     变量名称填写**ADMIN**，值则为你的管理员密码，后点击 `保存`即可。
+   - 在 `设置`选项卡中，选择 `+ 添加绑定` > `KV 命名空间` > `添加绑定`，然后选择一个已有的命名空间或创建一个新的命名空间进行绑定。
+     `变量名称`填写**KV**，然后点击 `添加绑定`即可。
+
+2. 给 Workers绑定 自定义域： 
+   - 在 workers控制台的 `域`选项卡，下方点击 `添加域名`。
+   - 填入你已转入 CF 域名解析服务的次级域名，例如:`warp.google.com`后 点击`添加自定义域`，等待证书生效即可。
+
+3. 访问后台：
+   - 访问 `https://warp.google.com` 输入管理员密码即可登录后台。
+
+---
+
+### 🛠 Pages 上传 部署方法 
+
+1. 部署 CF Pages：
+   - 下载 [main.zip](https://github.com/CMToolbox/Warp.yaml/archive/refs/heads/main.zip) 文件，并点上 Star !!!
+   - 点击前往 [CF Pages 部署页](https://dash.cloudflare.com/?to=/:account/workers-and-pages/create/pages)，选择 `上传资产`后，为你的项目取名后点击 `创建项目`，然后上传你下载好的 [main.zip](https://github.com/CMToolbox/Warp.yaml/archive/refs/heads/main.zip) 文件后点击 `部署站点`。
+   - 部署完成后点击 `继续处理站点` 后，选择 `设置` > `+ 添加`。
      变量名称填写**ADMIN**，值则为你的管理员密码，后点击 `保存`即可。
 
 2. 绑定 KV 命名空间：
-   - 在 `绑定`选项卡中选择 `添加绑定 +` > `KV 命名空间` > `添加绑定`，然后选择一个已有的命名空间或创建一个新的命名空间进行绑定。
-   - `变量名称`填写**KV**，然后点击 `添加绑定`即可。
+   - 在 `设置`选项卡中选择 `绑定` > `+ 添加` > `KV 命名空间`，然后选择一个已有的命名空间或创建一个新的命名空间进行绑定。
+   - `变量名称`填写**KV**，然后点击 `保存`。
+   - 点击右上角 `创建新部署` 后，重新上传 [main.zip](https://github.com/CMToolbox/Warp.yaml/archive/refs/heads/main.zip) 文件后点击 `保存并部署` 即可。
 
-3. 给 Workers绑定 自定义域： 
-   - 在 workers控制台的 `触发器`选项卡，下方点击 `添加自定义域`。
-   - 填入你已转入 CF 域名解析服务的次级域名，例如:`warp.google.com`后 点击`添加自定义域`，等待证书生效即可。
-
-4. 访问后台：
-   - 访问 `https://warp.google.com` 输入管理员密码即可登录后台。
+3. 访问后台：
+   - 访问 `https://warp.pages.dev` 输入管理员密码即可登录后台。
 
 ---
 
