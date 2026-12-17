@@ -1,6 +1,6 @@
 # 🛰️ Warp.yaml · 一键部署你自己的 WARP 订阅
 
-把 Cloudflare WARP 变成一条能直接粘进 **mihomo / Clash Meta** 的订阅链接。
+把 Cloudflare WARP 变成一条能直接粘进 **Mihomo / Clash Meta** 的订阅链接。
 
 ![登录页面](./img/1.png)
 ![后台页面](./img/2.png)
@@ -9,7 +9,7 @@
 
 ## 1. 🚀 一键部署
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/CMToolbox/Warp.yaml)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/CMToolbox/WARP.yaml)
 
 1. 设置变量并绑定 KV 命名空间：
   - 变量名称填写**ADMIN**，值则为你的管理员密码，后点击 `保存`即可。
@@ -302,26 +302,20 @@ token = md5(md5(ADMIN + host + UA) + String(Date.now()))   // 32 位小写 hex
 
 ---
 
-## 📜 开源声明
+## 🙏 致谢
 
-- 本项目源码公开托管于 [CMToolbox/Warp.yaml](https://github.com/CMToolbox/Warp.yaml)，以源代码公开的形式发布，
-  **仅供学习交流与个人自用**。
-- 欢迎提交 Issue / Pull Request 一起改进；转载、引用或二次分发时请注明出处并保留本声明。
-- 仓库暂未附带正式的 `LICENSE` 许可证文件，**默认保留所有权利**；如需商用或二次分发，请先联系作者获得许可。
-- 二次修改或部署时请保留管理面板与文档中的项目出处说明，不要冒充原创或用于误导他人。
+- [Cloudflare](https://www.cloudflare.com/) / [Cloudflare WARP](https://1.1.1.1/)
+- [VPN Gate](https://www.vpngate.net/) 及其公共中继志愿者（含家宽节点提供者）
+- [mihomo（Clash Meta）](https://github.com/MetaCubeX/mihomo)
+- [AmneziaWG](https://github.com/amnezia-vpn/amneziawg-go)
+- [WireGuard](https://www.wireguard.com/)
 
 ---
 
 ## ⚠️ 免责声明
 
-- 本项目**仅用于学习交流与个人自用**。请自行确认所在国家/地区的法律法规，**不得用于任何违法或侵害他人权益的用途**。
-- 你部署的实例运行在你自己的 Cloudflare 账号下，由此产生的流量、配额、费用以及一切后果，**由使用者自行承担**。
-- 注册 WARP 凭证时，请求会经由项目配置的上游注册服务转发。
-  上游服务由第三方提供，其可用性与限流策略**不受我们控制**，也可能随时变更或不可用；
-  请勿在不可信的网络路径上传输敏感信息，介意的话可以自行替换 `_worker.js` 里的 `REG_PROXIES`。
-- WARP 凭证的**私钥保存在你的 KV 里**，`/api/keys` 可以明文导出。请：使用强 `ADMIN` 密码、
-  开启 Cloudflare 账号的二次验证、不要把 KV 或面板地址分享给他人、只在可信网络下导出密钥。
-- 订阅链接里的 `token` 等价于凭据，**请勿公开分享**；一旦泄漏请立刻在面板里「重置链接」。
-- 注册接口存在 IP 级限流，功能可能偶发失败，不属于缺陷。
-- 本项目与 Cloudflare、Cloudflare WARP、mihomo（Clash Meta）官方均无任何关联，也未获得其背书。
-- 使用本项目即表示你已阅读并同意以上条款；**因使用本项目造成的任何直接或间接损失，作者不承担责任**。
+1. 本项目仅供**教育、科学研究及个人安全测试**之目的。
+2. 使用者在下载或使用本项目代码时，必须严格遵守所在地区的法律法规。
+3. 作者 **cmliu** 对任何滥用本项目代码导致的行为或后果均不承担任何责任。
+4. 本项目不对因使用代码引起的任何直接或间接损害负责。
+5. 建议在测试完成后 24 小时内删除本项目相关部署。
