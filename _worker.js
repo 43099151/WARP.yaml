@@ -830,7 +830,7 @@ const CFG = {
     dns: ["1.1.1.1", "8.8.8.8"],
     masquePort: 443,
     enableIpv6: false,
-    伪装包: "0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737",
+    i1: "<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>",
     // 端点配置：**按协议区分 IP 与端口，生成时交叉展开（笛卡尔积：IP 外层、端口内层）**。
     // 即 每个 IP × 每个端口 = 一个节点，序号按协议各自从 1 递增；MASQUE_H2 与 MASQUE_H3 共用
     // 下方 MASQUE 配置（也可为某协议单独写同名键覆盖）。实际节点数由下方配置展开决定。
@@ -1430,7 +1430,7 @@ function GetAmneziaWG(dev, endpoint, name = PROTOCOL_AWG) {
         public-key: "${dev.serverPublicKey || WG_SERVER_PUBLIC_KEY}"
         allowed-ips: ${allowed}
         persistent-keepalive: 25
-    amnezia-wg-option: {jc: 6, jmin: 10, jmax: 50, s1: 0, s2: 0, h1: 1, h2: 2, h3: 3, h4: 4, i1: "<r 2><b ${CFG.伪装包}>"}
+    amnezia-wg-option: {jc: 6, jmin: 10, jmax: 50, s1: 0, s2: 0, h1: 1, h2: 2, h3: 3, h4: 4, i1: "${CFG.i1}"}
     mtu: ${CFG.mtu}
     udp: true
     remote-dns-resolve: true
