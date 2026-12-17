@@ -835,12 +835,32 @@ const CFG = {
     // 即 每个 IP × 每个端口 = 一个节点，序号按协议各自从 1 递增；MASQUE_H2 与 MASQUE_H3 共用
     // 下方 MASQUE 配置（也可为某协议单独写同名键覆盖）。实际节点数由下方配置展开决定。
     // 写法：ips 是 IP 字符串数组，ports 是端口数组（数字或字符串均可）；端口一律由 ports 决定
-    // （ips 里误写成 "ip:端口" 时只取 ip 部分）。缺配置 / 缺 ips 回退该协议缺省 IP，缺 ports
+    // （ips 里误写成 "ip:端口" 时只取 ip 部分）。ips 的条目既可以是普通 IP / 域名 / IPv6 字面量，
+    // 也可以是严格 IPv4 CIDR（如 "162.159.192.0/24"）：CIDR 条目**每次生成订阅时在该网段内随机取
+    // 一个主机地址**（prefix ≤ 30 排除网络地址与广播地址；/31、/32 不过滤，/32 即该地址本身），
+    // 每个 CIDR 条目仍只算 1 个 IP，展开顺序不变；非法 CIDR（如 "999.1.1.1/24"、"1.2.3.4/33"）
+    // 回退该协议缺省 IP，不会把带 "/" 的原始串写进节点。缺配置 / 缺 ips 回退该协议缺省 IP，缺 ports
     // 回退缺省端口（AmneziaWG 2408、MASQUE 443）；非法端口同样回退。改这里即可换 IP / 端口。
     endpoints: {
         AmneziaWG: {
-            ips: ["162.159.192." + (Math.floor(Math.random() * 253) + 1), "162.159.195." + (Math.floor(Math.random() * 253) + 1), "188.114.96." + (Math.floor(Math.random() * 253) + 1)],
-            ports: [2408, 500, 1701, 4500, 854, 859, 864, 878, 880, 890, 894, 908],
+            ips: [
+                "8.6.112.0/24",
+                "8.34.70.0/24",
+                "8.34.146.0/24",
+                "8.35.211.0/24",
+                "8.39.125.0/24",
+                "8.39.204.0/24",
+                "8.39.214.0/24",
+                "8.47.69.0/24",
+                "162.159.192.0/24",
+                "162.159.195.0/24",
+                "188.114.96.0/24",
+                "188.114.97.0/24",
+                "188.114.98.0/24",
+                "188.114.99.0/24",
+            ],
+
+            ports: [2408, 500, 1701],
         },
         MASQUE: {
             ips: ["162.159.198.1", "162.159.198.2", "162.159.199.1", "162.159.199.2"],
@@ -872,6 +892,14 @@ const AWG_DEFAULT_IP = "162.159.192.1";
 const MASQUE_DEFAULT_IP = "162.159.198.2";
 /** CFG.endpoints 里 MASQUE_H2 / MASQUE_H3 共用的配置键（也可为某协议单独写同名键覆盖）。 */
 const MASQUE_ENDPOINT_KEY = "MASQUE";
+/** IPv4 点分十进制的段数。 */
+const IPV4_OCTET_COUNT = 4;
+/** IPv4 单段最大值。 */
+const IPV4_OCTET_MAX = 255;
+/** IPv4 最大 prefix 长度（/32）。 */
+const IPV4_PREFIX_MAX = 32;
+/** 32 位无符号整数空间大小（2^32），用于拒绝采样换算。 */
+const UINT32_SPACE = 4294967296;
 
 // mihomo 订阅模板：直接编辑下方 YAML 即可
 //（__PROXIES__ / __NODE_NAMES__ 由 renderMihomoConfig 按行替换，注释行不参与替换）。
@@ -1230,9 +1258,99 @@ function endpointConfig(protocol) {
 }
 
 /**
+ * 解析严格 IPv4 点分十进制为 32 位无符号整数。
+ * 仅接受 4 段十进制 0–255（不接受十六进制、简写或空段），否则返回 null。
+ * @param {string} text 已 trim 的 IPv4 文本
+ * @returns {number|null} 32 位无符号整数，非法返回 null
+ */
+function parseIpv4(text) {
+    if (typeof text !== "string") return null;
+    const parts = text.split(".");
+    if (parts.length !== IPV4_OCTET_COUNT) return null;
+    let value = 0;
+    for (const part of parts) {
+        if (!/^\d{1,3}$/.test(part)) return null;
+        const octet = Number(part);
+        if (octet > IPV4_OCTET_MAX) return null;
+        value = value * 256 + octet;
+    }
+    return value >>> 0;
+}
+
+/**
+ * 32 位无符号整数转 IPv4 点分十进制。
+ * @param {number} value 32 位整数（高位溢出部分忽略）
+ * @returns {string} 形如 "162.159.192.37" 的 IPv4 字符串
+ */
+function formatIpv4(value) {
+    const n = value >>> 0;
+    return [n >>> 24, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff].join(".");
+}
+
+/**
+ * 用 crypto.getRandomValues 在 [0, size) 上近似均匀取一个整数。
+ * 采用拒绝采样消除取模偏差（避免 Math.random() * size 在 2^32 量级上的精度/分布问题）。
+ * @param {number} size 取样空间大小，取值 1..2^32（含 2^32；非法/≤1 时按 1 处理）
+ * @returns {number} [0, size) 内的随机整数
+ */
+function randomUint32Below(size) {
+    const span = Math.floor(Number(size));
+    if (!(span > 1)) return 0;
+    // 有效区间 [0, limit)：limit 是 span 的最大整数倍且 ≤ 2^32，仅此区间内取模才等概率
+    const limit = Math.floor(UINT32_SPACE / span) * span;
+    const buf = new Uint32Array(1);
+    for (; ;) {
+        crypto.getRandomValues(buf);
+        const r = buf[0];
+        if (r < limit) return r % span;
+    }
+}
+
+/**
+ * 解析 IPv4 CIDR（a.b.c.d/p）并在网段内随机取一个主机地址。
+ *
+ * 规则：
+ *   - 仅识别严格 IPv4 CIDR：4 段十进制 0–255 + 整数 prefix 0–32，允许首尾空白；
+ *   - prefix ≤ 30：排除网络地址（主机位全 0）与广播地址（主机位全 1），在可用主机地址中均匀随机；
+ *   - prefix 为 31 / 32：使用网段内全部地址（/31 两个地址，/32 即该地址本身）；
+ *   - 任何非法输入返回 null（调用方回退该协议缺省 IP），不会把带 "/" 的原始串泄漏出去。
+ *
+ * @param {string} text CIDR 文本（可含首尾空白）
+ * @returns {string|null} 随机选出的 IPv4 点分十进制，或 null 表示非法 CIDR
+ */
+function randomIpFromCidr(text) {
+    if (typeof text !== "string") return null;
+    const match = /^([^/\s]+)\/(\d{1,2})$/.exec(text.trim());
+    if (!match) return null;
+    const base = parseIpv4(match[1]);
+    if (base === null) return null;
+    const prefix = Number(match[2]);
+    if (!Number.isInteger(prefix) || prefix < 0 || prefix > IPV4_PREFIX_MAX) return null;
+
+    // 主机位数 → 网段大小（1 .. 2^32，2^32 在 double 下精确表示）与主机位掩码
+    const hostBits = IPV4_PREFIX_MAX - prefix;
+    const size = Math.pow(2, hostBits);
+    const hostMask = size - 1;
+    // 网络地址（主机位清零）。~hostMask 是 32 位按位取反，结果用 >>> 0 还原为无符号
+    const network = ((base & ~hostMask) >>> 0);
+
+    // 可用主机地址区间：[usableStart, usableStart + usableCount)
+    const usableStart = prefix <= 30 ? 1 : 0;
+    const usableCount = prefix <= 30 ? size - 2 : size;
+    if (usableCount <= 0) return null;
+    const offset = usableStart + randomUint32Below(usableCount);
+    return formatIpv4((network + offset) >>> 0);
+}
+
+/**
  * 把某协议的端点配置交叉展开成节点端点列表（**IP 外层、端口内层**的笛卡尔积）。
  *
+ * ips 条目支持：普通 IP / 域名 / IPv6 字面量（原样保留），以及严格 IPv4 CIDR
+ * （如 "162.159.192.0/24"：每次生成订阅时在网段内随机取一个主机地址，prefix ≤ 30 排除
+ * 网络地址与广播地址，/31、/32 不过滤；每个 CIDR 条目仍只产生 1 个 IP）。
+ *
  * 稳健性：配置缺失 / ips 为空 → 回退该协议缺省 IP；ports 为空 → 回退该协议缺省端口；
+ * 非法 CIDR → 回退该协议缺省 IP（不把带 "/" 的原始串写进节点）；
  * 每个组合都过一遍 parseEndpoint，非法 ip / 端口按协议缺省值回退。
  * 因此无论配置怎么缺，都会至少返回 1 个端点（该协议的缺省单端点）。
  *
@@ -1252,8 +1370,12 @@ function expandEndpoints(protocol, masque) {
     for (const ip of ips) {
         // ip 条目本身也过一遍 parseEndpoint：误写成 "ip:端口" 时只取 ip 部分，端口一律以 ports 为准
         const ipOnly = parseEndpoint(ip, fallback.port, fallback).ip;
+        // 含 "/" 的条目按 IPv4 CIDR 随机取一个主机地址；非法 CIDR 回退该协议缺省 IP
+        const resolvedIp = ipOnly.includes("/")
+            ? (randomIpFromCidr(ipOnly) || fallback.ip)
+            : ipOnly;
         for (const port of ports) {
-            endpoints.push(parseEndpoint({ ip: ipOnly, port }, fallback.port, fallback));
+            endpoints.push(parseEndpoint({ ip: resolvedIp, port }, fallback.port, fallback));
         }
     }
     return endpoints;
