@@ -2,77 +2,42 @@
 
 把 Cloudflare WARP 变成一条能直接粘进 **mihomo / Clash Meta** 的订阅链接。
 
-你只需要在自己 Cloudflare 账号里部署一个 Worker，打开网页点一下「初始化注册」，
-它会自动向 Cloudflare 注册 WARP 设备凭证、生成一份 **98 个节点** 的 mihomo 订阅配置，
-然后给你一条订阅链接（也可以直接扫码）。之后你只要把链接粘进客户端，就完事了。
-
-> YAML 订阅还会顺带拉一份 **VPN Gate OpenVPN 住宅落地节点**（最多 24 个），
-> 由「🏠 落地选择」分组控制，默认首项是「🚀 节点选择」（不套落地，保持原有行为），
-> 详见下文「🏠 落地选择」。
-
-- 跑在**你自己的** Cloudflare 账号上，凭证只存在你自己的 KV 里
-- 不用买服务器、不用装环境、不用找机场
-- 管理面板有密码登录，订阅链接泄漏了一键就能作废重建
-
-项目源码：[CMToolbox/Warp.yaml](https://github.com/CMToolbox/Warp.yaml)
-
 ---
 
-## 🚀 一键部署（约 2 分钟）
+## 💡 快速部署
+
+### 🚀 一键部署
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/CMToolbox/Warp.yaml)
 
-**开始前准备**：一个 Cloudflare 账号 + 一个 GitHub 账号。
-（按钮会把本仓库复制一份到你自己的 GitHub 下，再交给 Cloudflare 构建部署。）
+1. 设置变量并绑定 KV 命名空间：
+  - 变量名称填写**ADMIN**，值则为你的管理员密码，后点击 `保存`即可。
+  - 在 `绑定`选项卡中选择 `添加绑定 +` > `KV 命名空间` > `添加绑定`，然后选择一个已有的命名空间或创建一个新的命名空间进行绑定。
+  - `变量名称`填写**KV**，然后点击 `添加绑定`即可。
 
-### 点完按钮做什么
+2. 点 **Deploy**，等 1–2 分钟。完成后会给你 `https://warp-yaml.<你的子域>.workers.dev` 这样的地址。
 
-1. 按提示登录 Cloudflare，并授权 GitHub。
-2. 在 Cloudflare 的部署配置页里确认三样东西：
+3. 访问后台：
+   - 访问 `https://warp-yaml.<你的子域>.workers.dev` 输入管理员密码即可登录后台。
 
-   | 配置项 | 说明 |
-   | --- | --- |
-   | **仓库名 / Worker 名称** | 默认 `warp-yaml`，不改也能用 |
-   | **KV 命名空间名称** | 这就是「绑定 KV」那一步：填个名字（如 `warp-yaml-KV`），Cloudflare 会自动在你的账号里创建 KV 命名空间、绑定成 `KV`，并顺手把 `wrangler.toml` 里的 `id` 改写成你账号下的真实 id。**不用手建 KV，也不用手改 id** |
-   | **管理员密码 `ADMIN`** | 唯一必需填写的机密。部署页会按仓库里的 `.dev.vars.example` 把它列为「密钥 / Secret」，直接在页面上填 |
+### ⚙️ 手动部署
 
-3. 点 **Deploy**，等 1–2 分钟。完成后会给你 `https://warp-yaml.<你的子域>.workers.dev` 这样的地址。
+1. 部署 CF Worker：
+   - 在 CF Worker 控制台中创建一个新的 Worker。
+   - 将 [worker.js](https://github.com/CMToolbox/Warp.yaml/blob/main/_worker.js) 的内容粘贴到 Worker 编辑器中。
+   - 在左侧的 `设置`选项卡中，选择 `变量` > `添加变量`。
+     变量名称填写**ADMIN**，值则为你的管理员密码，后点击 `保存`即可。
 
-### 万一部署页没让你填 ADMIN（30 秒补上）
+2. 绑定 KV 命名空间：
+   - 在 `绑定`选项卡中选择 `添加绑定 +` > `KV 命名空间` > `添加绑定`，然后选择一个已有的命名空间或创建一个新的命名空间进行绑定。
+   - `变量名称`填写**KV**，然后点击 `添加绑定`即可。
 
-Cloudflare 部署页的字段会随版本调整。如果没出现 `ADMIN` 的填写框，部署完照着补一下就行（约 30 秒）：
+3. 给 Workers绑定 自定义域： 
+   - 在 workers控制台的 `触发器`选项卡，下方点击 `添加自定义域`。
+   - 填入你已转入 CF 域名解析服务的次级域名，例如:`warp.google.com`后 点击`添加自定义域`，等待证书生效即可。
 
-1. 打开 [Cloudflare Dashboard](https://dash.cloudflare.com/) → 左侧 **Workers 和 Pages (Workers & Pages)** → 点开你刚部署的 Worker（默认名 `warp-yaml`）。
-2. **设置 (Settings)** → **变量和机密 (Variables and Secrets)** → **添加 (Add)** → 类型选 **机密 / Secret** → 变量名填 `ADMIN`（大小写必须一致）→ 值填你的管理员密码 → 保存。
-3. 按页面提示点一次 **部署 (Deploy)**，让改动生效。
-
-> 如果部署页也没提到 KV：同一页面的 **绑定 (Bindings)** → **添加** → **KV 命名空间**，
-> 变量名填 `KV`（必须一字不差），选一个命名空间（没有就点「创建」新建一个），然后重新部署一次。
-
-⚠️ 这两个东西缺一个都用不了：没配 `ADMIN` → 所有接口返回 `503 未配置 ADMIN`；
-没绑 `KV` → 接口返回 `500 未绑定 KV 命名空间`。
-
-### 备选部署方式（想折腾的看这里）
-
-**命令行 wrangler**
-
-```bash
-# 1) 创建 KV，记下输出里的 id
-npx wrangler kv namespace create KV
-
-# 2) 把这个 id 填进 wrangler.toml 的 [[kv_namespaces]] id
-#    （仓库里原有的 id 是作者账号的默认值，必须换成你自己的）
-
-# 3) 设置管理员密码（别写进 wrangler.toml）
-npx wrangler secret put ADMIN
-
-# 4) 部署
-npx wrangler deploy
-```
-
-**Cloudflare Pages（高级模式）**：Deploy Button 官方只支持 Workers，Pages 得手动来 —
-把仓库根目录当输出目录上传（`_worker.js` 必须在根目录），Pages 项目设置里把 KV 绑定变量名设为 `KV`、
-再加一个加密变量 `ADMIN`。如果走 wrangler 上传，记得先删掉 `wrangler.toml` 里的 `main` 字段。
+4. 访问后台：
+   - 访问 `https://warp.google.com` 输入管理员密码即可登录后台。
 
 ---
 
@@ -102,20 +67,6 @@ npx wrangler deploy
 - **导入 Clash**：尝试用 `clash://install-config?...` 唤起本机 Clash 客户端
 - **导入小火箭**：尝试用 `shadowrocket://add/sub://...` 唤起 Shadowrocket（小火箭）添加订阅
 
-同一条订阅地址会按请求的 User-Agent 自动分流：UA 小写包含 `shadowrocket` 时返回**小火箭专用订阅**
-（`wg://` / `masque://` 导入链接的 Base64 列表），其它任何 UA 返回 mihomo YAML，两套内容节点一一对应，
-因此面板里两个导入按钮用的都是同一个订阅地址，不需要分别复制。
-
-把链接粘进 mihomo 内核的客户端（Clash Verge Rev / Clash Party / OpenClash / FlClash ≤ 0.9.5 等，
-**内核需 ≥ v1.19.25**，建议 **≥ v1.19.29 或更新**）。
-默认策略组「🚀 节点选择」会走「⚡ 自动选择」（自动测速挑最快），也可以手动指定某个节点。
-
-> 为什么是 v1.19.25：`type: openvpn` 出站自 mihomo **v1.19.25**（2026-05-16）起才被引入，
-> 更早的内核会直接拒绝整份配置（`unsupported proxy type: openvpn`）；
-> `data-ciphers` / `ping` / `ping-restart` / `handshake-timeout` / `tls-*`（`tls-auth`、`tls-crypt-v2`、`key-direction`）
-> 等落地节点字段则在 **v1.19.27 ~ v1.19.29** 才陆续被解析，所以建议直接升到 v1.19.29 或更新。
-> 客户端选型与 FlClash 的版本限制见下方「内核 / 客户端兼容性」。
-
 ### 4. 可选：换成住宅 IP 出口（🏠 落地选择）
 
 订阅里的「**🏠 落地选择**」分组默认首项是「**🚀 节点选择**」——不套任何落地，出口就是 WARP，
@@ -124,36 +75,6 @@ npx wrangler deploy
 ```
 客户端 → 🏠 落地选择（选 JP住宅-1）→ 🚀 节点选择（WARP 载体）→ 目标站点
 ```
-
-- 落地节点来自 **VPN Gate 公共中继**（志愿者家里的宽带），在生成 YAML 订阅时同步拉取，
-  最多 **24 个**，命名 `<国家代码>住宅-<序号>`（如 `JP住宅-1`、`KR住宅-1`）；
-  `HostName` 以 `public-vpn` 开头的机房节点命名为 `<国家代码>机房-<序号>`（如 `JP机房-1`）。
-- 每个落地节点的 `dialer-proxy` 固定指向「🚀 节点选择」：OpenVPN 的 TCP 流先跑在 WARP 隧道里，
-  再从志愿者家宽出口落地（直连公共中继容易被识别掐断）。
-- **只收 TCP 节点**：mihomo 的 openvpn 出站只有 TCP 拨号路径，UDP 中继不会出现在列表里；
-  也**只支持 IPv4**（VPN Gate 只发 v4，模板里 `ipv6: false`）。
-- 分组名以 emoji 开头便于一眼区分用途：`🚀 节点选择`（手选 / 跟自动测速）、`⚡ 自动选择`（测速）、
-  `🏠 落地选择`（是否套落地）。
-- 只有 mihomo **YAML 订阅** 附带落地节点；小火箭（Shadowrocket）订阅不含落地节点，也不会去请求 VPN Gate。
-- 拉不到 VPN Gate（网络不通 / 上游超时 / 没有可用节点）时订阅照常返回，落地分组里只剩 `🚀 节点选择`。
-
-**内核 / 客户端兼容性**
-
-- **mihomo 内核 ≥ v1.19.25** 才认识 `type: openvpn`。低于 v1.19.25 的 mihomo / Clash Meta
-  会直接拒绝整份配置（报 `unsupported proxy type: openvpn`），连 WARP 节点也用不了——
-  这时不是订阅的问题，换用符合版本要求的内核即可。建议 **≥ v1.19.29**（落地节点的
-  `data-ciphers` / `ping` / `handshake-timeout` / `tls-*` 字段在该版本起才被解析）。
-- ⚠️ **FlClash 0.9.6 起改用 Concord（Rust）内核**：当前版本加载 OpenVPN 节点时会因
-  VPN Gate 的客户端证书是 **X.509 v1** 而报 `UnsupportedCertVersion`，把全部落地节点
-  set aside（`concord -t` 校验不报错，但运行时落地分组里只剩 `🚀 节点选择`，
-  看起来就像 `JP住宅-1` 这类节点全部消失）。
-  在 Concord 修好之前，要用落地功能请换 mihomo 内核的客户端：
-  **Clash Verge Rev**、**Clash Party**（原 Mihomo Party，实测 v1.19.35 加载通过），
-  或 **FlClash ≤ 0.9.5**（仍为 mihomo v1.19.34）。
-  FlClash 0.9.6+ 仍可正常用 WARP 节点，只是落地分组里只剩 `🚀 节点选择`。
-- 排查方法：客户端日志里搜 `UnsupportedCertVersion`（Concord）
-  或 `unsupported proxy type: openvpn`（mihomo 版本过低）；
-  也可以在本地直接校验配置：`mihomo -t -f warp.yaml`，输出 `test is successful` 即配置本身没问题。
 
 ### 5. 日常维护
 
@@ -183,9 +104,6 @@ npx wrangler deploy
 | `ADMIN` | ✅ **必填**（机密 / Secret） | — | 管理员密码，一切鉴权的根基。没配时所有 `/api/*` 返回 `503 未配置 ADMIN`。请用强密码，**不要**写进 `wrangler.toml` |
 | `KV` | ✅ **必需**（KV 绑定） | — | KV 命名空间，**变量名必须叫 `KV`**。存凭证与订阅 token。没绑时 `/api/*` 返回 `500 未绑定 KV 命名空间`，`/sub` 直接 404 |
 | `ADMIN_RAW_BASE` | 可选 | `https://raw.githubusercontent.com/CMToolbox/Warp.yaml/refs/heads/main/admin` | 管理面板静态资源（html/css/js）的来源地址。**建议改成你自己的仓库** `https://raw.githubusercontent.com/<你的用户名>/<仓库名>/refs/heads/main/admin`，别长期依赖别人的仓库 |
-
-> 💡 在 Dashboard 里改完变量或绑定，都要再点一次 **部署 (Deploy)** 才生效。
-> 可选变量留空也没关系，代码里都有默认值。
 
 ---
 
@@ -388,29 +306,6 @@ token = md5(md5(ADMIN + host + UA) + String(Date.now()))   // 32 位小写 hex
    在 Concord 修复前请用 mihomo 内核客户端（Clash Verge Rev / Clash Party / FlClash ≤ 0.9.5）。
    另外内核最低版本要求为 **v1.19.25**（`type: openvpn` 自该版本引入，低版本会拒绝整份配置），
    建议 **≥ v1.19.29**。
-
-### 脚本化调用
-
-```bash
-BASE=https://example.workers.dev
-
-# 登录拿会话 key
-KEY=$(curl -sS -X POST "$BASE/api/login" \
-  -H 'content-type: application/json' \
-  -d '{"password":"你的ADMIN密码"}' | node -e 'process.stdin.on("data",d=>console.log(JSON.parse(d).key))')
-
-# 看状态
-curl -sS "$BASE/api/status"  -H "X-Auth-Key: $KEY"
-
-# 分阶段注册（先 wg 再 masque，无需传任何代理/入口参数）
-curl -sS -X POST "$BASE/api/reg" -H "X-Auth-Key: $KEY" -H 'content-type: application/json' \
-  -d '{"stage":"wg"}'
-
-# 拉订阅
-curl -sSL "$BASE/sub?token=<订阅 token>" -o warp.yaml
-```
-
-</details>
 
 ---
 
