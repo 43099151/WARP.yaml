@@ -3,8 +3,12 @@
 把 Cloudflare WARP 变成一条能直接粘进 **mihomo / Clash Meta** 的订阅链接。
 
 你只需要在自己 Cloudflare 账号里部署一个 Worker，打开网页点一下「初始化注册」，
-它会自动向 Cloudflare 注册 WARP 设备凭证、生成一份 **92 个节点** 的 mihomo 订阅配置，
+它会自动向 Cloudflare 注册 WARP 设备凭证、生成一份 **98 个节点** 的 mihomo 订阅配置，
 然后给你一条订阅链接（也可以直接扫码）。之后你只要把链接粘进客户端，就完事了。
+
+> YAML 订阅还会顺带拉一份 **VPN Gate OpenVPN 住宅落地节点**（最多 24 个），
+> 由「🏠 落地选择」分组控制，默认首项是「🚀 节点选择」（不套落地，保持原有行为），
+> 详见下文「🏠 落地选择」。
 
 - 跑在**你自己的** Cloudflare 账号上，凭证只存在你自己的 KV 里
 - 不用买服务器、不用装环境、不用找机场
@@ -102,10 +106,56 @@ npx wrangler deploy
 （`wg://` / `masque://` 导入链接的 Base64 列表），其它任何 UA 返回 mihomo YAML，两套内容节点一一对应，
 因此面板里两个导入按钮用的都是同一个订阅地址，不需要分别复制。
 
-把链接粘进 mihomo 内核的客户端（Clash Verge Rev / FlClash / OpenClash 等，**内核需 ≥ v1.18**）。
-默认策略组「节点选择」会走「自动选择」（自动测速挑最快），也可以手动指定某个节点。
+把链接粘进 mihomo 内核的客户端（Clash Verge Rev / Clash Party / OpenClash / FlClash ≤ 0.9.5 等，
+**内核需 ≥ v1.19.25**，建议 **≥ v1.19.29 或更新**）。
+默认策略组「🚀 节点选择」会走「⚡ 自动选择」（自动测速挑最快），也可以手动指定某个节点。
 
-### 4. 日常维护
+> 为什么是 v1.19.25：`type: openvpn` 出站自 mihomo **v1.19.25**（2026-05-16）起才被引入，
+> 更早的内核会直接拒绝整份配置（`unsupported proxy type: openvpn`）；
+> `data-ciphers` / `ping` / `ping-restart` / `handshake-timeout` / `tls-*`（`tls-auth`、`tls-crypt-v2`、`key-direction`）
+> 等落地节点字段则在 **v1.19.27 ~ v1.19.29** 才陆续被解析，所以建议直接升到 v1.19.29 或更新。
+> 客户端选型与 FlClash 的版本限制见下方「内核 / 客户端兼容性」。
+
+### 4. 可选：换成住宅 IP 出口（🏠 落地选择）
+
+订阅里的「**🏠 落地选择**」分组默认首项是「**🚀 节点选择**」——不套任何落地，出口就是 WARP，
+行为和以前完全一样。把「🏠 落地选择」切到某个 `JP住宅-1` 这样的落地节点，就变成两跳链式出口：
+
+```
+客户端 → 🏠 落地选择（选 JP住宅-1）→ 🚀 节点选择（WARP 载体）→ 目标站点
+```
+
+- 落地节点来自 **VPN Gate 公共中继**（志愿者家里的宽带），在生成 YAML 订阅时同步拉取，
+  最多 **24 个**，命名 `<国家代码>住宅-<序号>`（如 `JP住宅-1`、`KR住宅-1`）；
+  `HostName` 以 `public-vpn` 开头的机房节点命名为 `<国家代码>机房-<序号>`（如 `JP机房-1`）。
+- 每个落地节点的 `dialer-proxy` 固定指向「🚀 节点选择」：OpenVPN 的 TCP 流先跑在 WARP 隧道里，
+  再从志愿者家宽出口落地（直连公共中继容易被识别掐断）。
+- **只收 TCP 节点**：mihomo 的 openvpn 出站只有 TCP 拨号路径，UDP 中继不会出现在列表里；
+  也**只支持 IPv4**（VPN Gate 只发 v4，模板里 `ipv6: false`）。
+- 分组名以 emoji 开头便于一眼区分用途：`🚀 节点选择`（手选 / 跟自动测速）、`⚡ 自动选择`（测速）、
+  `🏠 落地选择`（是否套落地）。
+- 只有 mihomo **YAML 订阅** 附带落地节点；小火箭（Shadowrocket）订阅不含落地节点，也不会去请求 VPN Gate。
+- 拉不到 VPN Gate（网络不通 / 上游超时 / 没有可用节点）时订阅照常返回，落地分组里只剩 `🚀 节点选择`。
+
+**内核 / 客户端兼容性**
+
+- **mihomo 内核 ≥ v1.19.25** 才认识 `type: openvpn`。低于 v1.19.25 的 mihomo / Clash Meta
+  会直接拒绝整份配置（报 `unsupported proxy type: openvpn`），连 WARP 节点也用不了——
+  这时不是订阅的问题，换用符合版本要求的内核即可。建议 **≥ v1.19.29**（落地节点的
+  `data-ciphers` / `ping` / `handshake-timeout` / `tls-*` 字段在该版本起才被解析）。
+- ⚠️ **FlClash 0.9.6 起改用 Concord（Rust）内核**：当前版本加载 OpenVPN 节点时会因
+  VPN Gate 的客户端证书是 **X.509 v1** 而报 `UnsupportedCertVersion`，把全部落地节点
+  set aside（`concord -t` 校验不报错，但运行时落地分组里只剩 `🚀 节点选择`，
+  看起来就像 `JP住宅-1` 这类节点全部消失）。
+  在 Concord 修好之前，要用落地功能请换 mihomo 内核的客户端：
+  **Clash Verge Rev**、**Clash Party**（原 Mihomo Party，实测 v1.19.35 加载通过），
+  或 **FlClash ≤ 0.9.5**（仍为 mihomo v1.19.34）。
+  FlClash 0.9.6+ 仍可正常用 WARP 节点，只是落地分组里只剩 `🚀 节点选择`。
+- 排查方法：客户端日志里搜 `UnsupportedCertVersion`（Concord）
+  或 `unsupported proxy type: openvpn`（mihomo 版本过低）；
+  也可以在本地直接校验配置：`mihomo -t -f warp.yaml`，输出 `test is successful` 即配置本身没问题。
+
+### 5. 日常维护
 
 | 想做的事 | 怎么做 |
 | --- | --- |
@@ -167,12 +217,16 @@ README.md          本文档
 
 | 协议 | `CFG.endpoints` 配置 | IP × 端口 | 节点数 | 节点类型 |
 | --- | --- | --- | --- | --- |
-| `AmneziaWG` | 3 个 CIDR（`162.159.192.0/24` / `162.159.195.0/24` / `188.114.96.0/24`，每次生成订阅时在各自网段内随机取 1 个主机地址，排除 `.0` 与 `.255`）× 12 个端口（`2408, 500, 1701, 4500, 854, 859, 864, 878, 880, 890, 894, 908`） | 3 × 12 | 36 | `wireguard` + `amnezia-wg-option` 混淆参数 |
+| `AmneziaWG` | 14 个 CIDR（`8.6.112.0/24`、`8.34.70.0/24`、`8.34.146.0/24`、`8.35.211.0/24`、`8.39.125.0/24`、`8.39.204.0/24`、`8.39.214.0/24`、`8.47.69.0/24`、`162.159.192.0/24`、`162.159.195.0/24`、`188.114.96.0/24`、`188.114.97.0/24`、`188.114.98.0/24`、`188.114.99.0/24`，每次生成订阅时在各自网段内随机取 1 个主机地址，排除 `.0` 与 `.255`）× 3 个端口（`2408, 500, 1701`） | 14 × 3 | 42 | `wireguard` + `amnezia-wg-option` 混淆参数 |
 | `MASQUE_H2` | 4 个 IP（`162.159.198.1/.2`、`162.159.199.1/.2`）× 7 个端口（`443, 500, 1701, 4500, 4443, 8443, 8095`） | 4 × 7 | 28 | `masque` + `network: h2`（TCP） |
 | `MASQUE_H3` | 与 `MASQUE_H2` 共用同一份 MASQUE 配置 | 4 × 7 | 28 | `masque` + `network: quic`（QUIC） |
 
-合计 **92 个节点**。缺省端口：AmneziaWG `2408`、MASQUE `443`；配置缺失或端口非法时自动回退缺省值。
+WARP 系合计 **98 个节点**。缺省端口：AmneziaWG `2408`、MASQUE `443`；配置缺失或端口非法时自动回退缺省值。
 节点名冲突时会追加 `-2` / `-3`（mihomo 不允许重名节点）。
+
+此外，YAML 订阅还会附带最多 **24 个 VPN Gate OpenVPN 落地节点**（`JP住宅-1` 这类命名，见下方「住宅落地」），
+所以一份完整 YAML 订阅的 `proxies` 通常是 **98 个 WARP 节点 + 最多 24 个落地节点 = 最多 122 个节点**；
+拉不到 VPN Gate 时就是 98 个节点（与是否带落地节点无关，WARP 节点数不变）。
 
 `ips` 的每个条目既可以是普通 IP（如 `162.159.198.1`，原样使用），也可以是 IPv4 CIDR（如
 `162.159.192.0/24`）：CIDR 条目在**每次请求 `/sub` 时**于该网段内随机取 1 个主机地址（prefix ≤ 30
@@ -180,15 +234,23 @@ README.md          本文档
 展开顺序不变；所以用 CIDR 配置的节点每次拉订阅拿到的 `server` 会不一样。非法 CIDR
 （如 `999.1.1.1/24`、`1.2.3.4/33`）不会把带 `/` 的原始串写进节点，而是回退该协议缺省 IP。
 
-策略组共 **2 个**，且都覆盖全部 92 个节点：
+策略组共 **3 个**（分组名以 emoji 开头，便于在客户端里一眼区分用途）：
 
 | 分组 | 类型 | 内容 |
 | --- | --- | --- |
-| `节点选择` | `select` | `自动选择` + 全部 92 个节点 + `DIRECT`（共 94 项） |
-| `自动选择` | `url-test` | 全部 92 个节点（`interval: 150`、`tolerance: 50`、`url: https://www.gstatic.com/generate_204`） |
+| `🚀 节点选择` | `select` | `⚡ 自动选择` + 全部 98 个 WARP 节点 + `DIRECT`（共 100 项） |
+| `⚡ 自动选择` | `url-test` | 全部 98 个 WARP 节点（`interval: 150`、`tolerance: 50`、`url: https://www.gstatic.com/generate_204`） |
+| `🏠 落地选择` | `select` | `🚀 节点选择` + 全部 VPN Gate 落地节点（最多 24 个），**默认第一项是 `🚀 节点选择`**（不套落地） |
 
-订阅正文由 `_worker.js` 内嵌的 `MIHOMO_TEMPLATE` 渲染，占位符只有两个：`__PROXIES__`（节点列表）
-与 `__NODE_NAMES__`（分组里的节点名），**按行替换、注释行不动**；渲染完还会自检一遍，若仍有 `__XXX__` 残留会直接报错。
+`rules:` 里 `RULE-SET,proxy-domain,...` 与兜底 `MATCH,...` 指向 `🏠 落地选择`，其余规则不变
+（内网 / 私有域名 / 国内域名 / 国内 IP / `GEOIP,CN` 一律 `DIRECT`，广告 `REJECT`）。
+所以落地分组保持默认首项 `🚀 节点选择` 时，代理流量走「🏠 落地选择 → 🚀 节点选择 → ⚡ 自动选择」，
+与只保留 WARP 时的行为等价；把「🏠 落地选择」切到某个 `JP住宅-1` 这类节点才是链式出口。
+
+订阅正文由 `_worker.js` 内嵌的 `MIHOMO_TEMPLATE` 渲染，占位符只有四个：`__PROXIES__`（WARP 节点列表）、
+`__NODE_NAMES__`（分组里的 WARP 节点名）、`__VPNGATE_PROXIES__`（落地节点列表，无节点时整行删除）、
+`__LANDING_PROXIES__`（落地分组的成员，渲染为 `["🚀 节点选择"]` 或 `["🚀 节点选择", "JP住宅-1", ...]`），
+**按行替换、注释行不动**；渲染完还会自检一遍，若仍有 `__XXX__` 残留会直接报错。
 MASQUE 节点的 `sni` 从内置的域名池随机取（`随机SNI域名()`），所以每次拉订阅拿到的 `sni` 会不一样，属正常现象。
 
 AmneziaWG 节点的 `amnezia-wg-option` 不写死全局值：`jc`（4–6）、`jmin`（10–50）、`jmax`（`jmin+20`–100）
@@ -206,6 +268,40 @@ Profile-web-page-url: https://<当前请求的 host>
 Cache-Control: no-store
 profile-update-interval: 24
 ```
+
+### 住宅落地（VPN Gate OpenVPN）
+
+YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染成 mihomo **原生 openvpn 出站**节点
+（`.ovpn` 里的 `ca` / `cert` / `key` 全部内联，所以不需要额外进程或 sidecar），放进「🏠 落地选择」分组：
+
+- **来源**：`https://www.vpngate.net/api/iphone/` 的 CSV（第 14 列是整份 `.ovpn` 的 base64），请求带
+  `User-Agent: Warp.yaml`，**6 秒超时**，只认 2xx 响应；CSV 最多解析 600 行。
+- **解析与过滤**：解 base64 → 解析 `.ovpn`（行级指令 + 内联块 `ca/cert/key/tls-auth/tls-crypt/tls-crypt-v2`）。
+  只保留 **TCP**（`proto` 归一：`tcp` / `tcp-client` / `tcp4` / `tcp6` 按 TCP；`udp` / `udp4` / `udp6` 直接丢弃；
+  未知或缺失按 TCP）且 **`ca` / `cert` / `key` 三个内联块齐全** 的节点；`remote` 的第一条为落地地址
+  （没写端口按 1194，写了非法端口则丢弃该节点）。按 `host|port` 去重。
+- **分类与排序**：离线先验——`HostName` 以 `public-vpn` 开头视为**机房**（排后），其余按**家宽**（排前）；
+  再按 `Score` 降序 → `Speed` 降序 → `Ping` 升序（≤0 / 缺失视为无穷）→ host 升序 → port 升序。
+- **选点与命名**：最多 24 个。先按排序顺序取**每个国家的第一个**（保证国家覆盖），再按排序顺序补满；
+  命名 `<国家代码>住宅-<序号>`（家宽节点，如 `JP住宅-1`、`KR住宅-1`）/
+  `<国家代码>机房-<序号>`（`public-vpn` 前缀的机房节点，如 `JP机房-1`）；
+  国家代码 = `CountryShort` 大写后只留 `[A-Z0-9]`，为空则 `XX`；序号按「国家代码 + 类别」在最终选点顺序里从 1 递增。
+- **节点字段**：`type: openvpn`、`server`、`port`、`proto: tcp`、`dev: tun`（缺省）、`cipher`、`data-ciphers`
+  （flow 列表）、`auth`、`ca`、`cert`、`key`、可选的 `tls-auth` / `tls-crypt` / `tls-crypt-v2`（三者互斥，按
+  `tls-crypt-v2` > `tls-crypt` > `tls-auth` 只输出一个）、`key-direction`、`comp-lzo`（`no` 或缺省则不写）、
+  `ping` / `ping-restart`（缺省 10 / 60；若 `ping-restart <= ping` 则取 `ping*6`）、`handshake-timeout: 30`、
+  `udp: true`、以及固定指向「🚀 节点选择」的 `dialer-proxy`。字符串值一律双引号转义，PEM 的换行保留为 `\n`。
+- **缓存**：KV `vpngate:pool:v2` 存 `{at, nodes}`。有节点时 **3 小时**内直接用缓存；拉到 0 个有效节点或拉取失败时
+  写 `{at, nodes: []}` 做 **5 分钟**负缓存（避免每次拉订阅都打上游）。缓存内容损坏、节点字段不全
+  或节点名不是新格式（`JP住宅-1` / `JP机房-1`）时视为未命中（旧 key `vpngate:pool:v1` 不再读取）。
+- **降级**：拉取 / 解析 / KV 读写任何一步失败都不会让订阅失败——响应仍是 200 的正常 YAML，只是落地分组里只剩 `🚀 节点选择`。
+- **仅 YAML**：小火箭订阅分支不请求 VPN Gate，也不含落地节点。
+- **链路**：落地节点的 `dialer-proxy` 指向「🚀 节点选择」，所以选中某个落地节点后是
+  「🚀 节点选择（WARP 载体）→ VPN Gate OpenVPN 出口」两跳；「🏠 落地选择」保持默认首项 `🚀 节点选择` 时不套落地。
+- **限制（都是上游事实，不是配置问题）**：mihomo 的 openvpn 出站**只有 TCP**（UDP 中继一律不可用；节点块里的
+  `udp: true` 只是 mihomo outbound 的能力宣告，不代表能走 UDP）；**只支持 IPv4**（VPN Gate 只发 v4，订阅里
+  `ipv6: false`）；公共中继由志愿者提供，随时可能下线、限速或拒绝握手，列表本身也会几小时换一批，
+  所以不要把它当稳定专线；分类靠 `HostName` 先验（`public-vpn` 前缀判机房），不排除任何节点、只影响排序。
 
 ### 接口一览
 
@@ -252,6 +348,7 @@ token = md5(md5(ADMIN + host + UA) + String(Date.now()))   // 32 位小写 hex
 | `warp:masque:v1` | JSON | MASQUE 设备凭证（含私钥） |
 | `auth:subToken` | `{token, ts}` | 订阅 token |
 | `auth:fail:<IP>` | 失败次数 | 登录失败计数，TTL 600s |
+| `vpngate:pool:v2` | `{at, nodes}` | VPN Gate 落地节点池快照：有节点缓存 3 小时，失败 / 空结果负缓存 5 分钟（TTL 10800s / 300s） |
 
 ### 注册链路
 
@@ -275,6 +372,22 @@ token = md5(md5(ADMIN + host + UA) + String(Date.now()))   // 32 位小写 hex
 3. **管理页静态资源依赖 `ADMIN_RAW_BASE`**。仓库未公开或 raw 不可达时，只有内置的精简登录页可用，完整面板加载不出来
    （登录仍可用，接口可用 curl 调）。
 4. **订阅 token 没有过期时间**，只随「重置链接」变化；泄露后请立即重置。
+5. **VPN Gate 落地节点是公共中继，不保证可用**。中继由志愿者提供、列表几小时换一批，节点可能随时下线、
+   限速、端口不可达或握手被拒（`AUTH_FAILED`）。拉不到列表时落地分组里只剩 `🚀 节点选择`，订阅照常可用；
+   分组默认首项就是 `🚀 节点选择`（不套落地），所以不选落地节点时完全不受影响。
+6. **落地端点只支持 TCP，且只支持 IPv4**。mihomo 的 openvpn 出站只有 TCP 拨号路径，UDP 中继不会入池；
+   VPN Gate 只发 IPv4 地址，订阅里 `ipv6: false`。
+7. **家宽 / 机房只是按 `HostName` 做的离线先验**：`HostName` 以 `public-vpn` 开头判为机房（排序靠后），
+   其余按家宽（排序靠前）。没有做 IP 画像交叉验证，也不排除机房节点，只影响排序。
+8. **落地节点依赖 VPN Gate 公共 API**（`www.vpngate.net`），它的可用性、限流与字段变更不受本项目控制；
+   请求超时 6 秒，失败会做 5 分钟负缓存，避免每次拉订阅都卡在超时上。
+9. **FlClash 0.9.6+（Concord 内核）暂不兼容落地节点**。VPN Gate 发的是 **X.509 v1** 客户端证书，
+   Concord 的 TLS 路径会报 `UnsupportedCertVersion` 并把全部落地节点 set aside，
+   表现就是落地分组里只剩 `🚀 节点选择`——这属于内核兼容性问题，**不是订阅本身有问题**
+   （同一份配置用 mihomo v1.19.35 `-t` 校验通过，122 个节点全部被接受）。
+   在 Concord 修复前请用 mihomo 内核客户端（Clash Verge Rev / Clash Party / FlClash ≤ 0.9.5）。
+   另外内核最低版本要求为 **v1.19.25**（`type: openvpn` 自该版本引入，低版本会拒绝整份配置），
+   建议 **≥ v1.19.29**。
 
 ### 脚本化调用
 
