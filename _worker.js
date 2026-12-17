@@ -830,7 +830,7 @@ const CFG = {
     dns: ["1.1.1.1", "8.8.8.8"],
     masquePort: 443,
     enableIpv6: false,
-    i1: "<r 2><b 0x85800001000100000000037777770474656d7503636f6d0000010001c00c000100010000105a000414212021>",
+    // AWG 混淆参数（jc/jmin/jmax/i1）不写死全局值：见 awgObfsOption()，按设备私钥 + 端点派生。
     // 端点配置：**按协议区分 IP 与端口，生成时交叉展开（笛卡尔积：IP 外层、端口内层）**。
     // 即 每个 IP × 每个端口 = 一个节点，序号按协议各自从 1 递增；MASQUE_H2 与 MASQUE_H3 共用
     // 下方 MASQUE 配置（也可为某协议单独写同名键覆盖）。实际节点数由下方配置展开决定。
@@ -1403,6 +1403,72 @@ function uniqueNodeName(used, base) {
     throw new Error(`节点名冲突过多，无法为 ${base} 分配唯一名称`);
 }
 
+// AmneziaWG I1 伪造 DNS A 应答的域名池。
+// 约束：① 域名本身托管在 Cloudflare（A 记录天然是 CF anycast IP，与 WARP 端点同属 CF 网络，
+// 避免「应答指向非 CF IP、流量却发往 CF 端点」的语义矛盾）；② 选国内可正常访问、未被墙的站点，
+// 不使用 google / medium / quora / patreon 等敏感域名；③ IP 取近期真实解析结果。
+const AWG_I1_PROFILES = [
+    { host: "www.cloudflare.com", ips: ["104.16.123.96", "104.16.124.96"] },
+    { host: "www.ifanr.com", ips: ["172.66.132.166", "172.66.140.72"] },
+    { host: "www.made-in-china.com", ips: ["104.18.15.186", "104.18.14.186"] },
+    { host: "www.shopify.com", ips: ["104.18.42.163", "172.64.145.93"] },
+    { host: "www.canva.com", ips: ["104.16.102.112", "104.16.103.112"] },
+    { host: "www.udemy.com", ips: ["104.16.142.237", "104.16.143.237"] },
+    { host: "www.paypal.com", ips: ["104.18.6.168", "104.18.7.168"] },
+    { host: "www.digitalocean.com", ips: ["104.19.174.68", "104.19.173.68"] },
+    { host: "www.namecheap.com", ips: ["104.19.251.10", "104.19.250.10"] },
+    { host: "www.gitlab.com", ips: ["172.65.251.78"] },
+    { host: "www.shein.com", ips: ["104.18.0.237", "104.18.1.237"] },
+];
+// 真实 DNS 应答常见 TTL 档位，避免固定 4186 这种显眼值
+const AWG_I1_TTL = [60, 120, 300, 600, 900, 1800, 3600];
+
+/**
+ * 生成一份 AmneziaWG 混淆参数（amnezia-wg-option 内联文本）。
+ *
+ * 取值约束（与 WARP / 标准 WG 兼容性相关，勿随意改动）：
+ *   - s1/s2 固定 0、h1..h4 固定 1..4：保持标准 WireGuard 握手类型字，改了 WARP 服务端不认；
+ *   - jc=4..6、jmin=10..50、jmax=jmin+20..100：落在已验证可用区间内，仅做客户端侧
+ *     握手前垃圾噪声，WARP 服务端丢弃，不参与握手解析；
+ *   - i1：DNS A 应答伪装包（qc=0x8180，RD/RA 置位），从域名池 + TTL 档位中选，
+ *     2 字节 DNS 事务 ID 仍由客户端 `<r 2>` 运行时随机。
+ *
+ * 全部取值由 `${dev.privateKey}|${endpoint.ip}|${endpoint.port}` 的 md5 派生：
+ * 同一节点每次拉订阅结果稳定（可复算、不抖动），不同节点/不同用户各不相同，
+ * 不会出现全网共用一套固定混淆指纹的问题。
+ *
+ * @param {object} dev AmneziaWG 设备记录（需含 privateKey）
+ * @param {{ip: string, port: number}} endpoint 已解析端点
+ * @returns {string} 可直接嵌入 YAML 的 `{jc: ..., i1: "..."}` 单行文本
+ */
+function awgObfsOption(dev, endpoint) {
+    const seed = md5(`${dev.privateKey}|${endpoint.ip}|${endpoint.port}|awg-obfs`);
+    const pick = (start, span) => parseInt(seed.slice(start, start + 4), 16) % span;
+
+    const jc = 4 + pick(0, 3);               // 4..6
+    const jmin = 10 + pick(4, 41);           // 10..50
+    const jmax = jmin + 20 + pick(8, 81 - jmin); // jmin+20 .. 100
+
+    const profile = AWG_I1_PROFILES[pick(12, AWG_I1_PROFILES.length)];
+    const ip = profile.ips[pick(16, profile.ips.length)].split(".").map(Number);
+    const ttl = AWG_I1_TTL[pick(20, AWG_I1_TTL.length)];
+
+    // 构造 DNS 应答报文（不含开头的 2 字节事务 ID，由 <r 2> 运行时生成）：
+    //   12 字节头（2 字节 ID 运行时补）→ QNAME → QTYPE/QCLASS → 应答（c00c 指针 → QNAME）
+    const pkt = [0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00];
+    for (const label of profile.host.split(".")) {
+        pkt.push(label.length);
+        for (let i = 0; i < label.length; i++) pkt.push(label.charCodeAt(i));
+    }
+    pkt.push(0x00, 0x00, 0x01, 0x00, 0x01);                      // QNAME 结束 + QTYPE=A/QCLASS=IN
+    pkt.push(0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01);                // 应答名指针 + TYPE=A/CLASS=IN
+    pkt.push((ttl >>> 24) & 255, (ttl >>> 16) & 255, (ttl >>> 8) & 255, ttl & 255, 0x00, 0x04);
+    pkt.push(ip[0], ip[1], ip[2], ip[3]);
+    const hex = pkt.map((b) => (b & 255).toString(16).padStart(2, "0")).join("");
+
+    return `{jc: ${jc}, jmin: ${jmin}, jmax: ${jmax}, s1: 0, s2: 0, h1: 1, h2: 2, h3: 3, h4: 4, i1: "<r 2><b 0x${hex}>"}`;
+}
+
 /**
  * 生成一个 AmneziaWG（wireguard + amnezia-wg-option）节点。
  *
@@ -1430,7 +1496,7 @@ function GetAmneziaWG(dev, endpoint, name = PROTOCOL_AWG) {
         public-key: "${dev.serverPublicKey || WG_SERVER_PUBLIC_KEY}"
         allowed-ips: ${allowed}
         persistent-keepalive: 25
-    amnezia-wg-option: {jc: 6, jmin: 10, jmax: 50, s1: 0, s2: 0, h1: 1, h2: 2, h3: 3, h4: 4, i1: "${CFG.i1}"}
+    amnezia-wg-option: ${awgObfsOption(dev, target)}
     mtu: ${CFG.mtu}
     udp: true
     remote-dns-resolve: true

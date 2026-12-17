@@ -186,6 +186,12 @@ README.md          本文档
 与 `__NODE_NAMES__`（分组里的节点名），**按行替换、注释行不动**；渲染完还会自检一遍，若仍有 `__XXX__` 残留会直接报错。
 MASQUE 节点的 `sni` 从内置的域名池随机取（`随机SNI域名()`），所以每次拉订阅拿到的 `sni` 会不一样，属正常现象。
 
+AmneziaWG 节点的 `amnezia-wg-option` 不写死全局值：`jc`（4–6）、`jmin`（10–50）、`jmax`（`jmin+20`–100）
+与 `i1`（伪装 DNS A 应答；域名池为 Cloudflare 托管且国内可访问的站点，如 cloudflare / ifanr / made-in-china /
+shopify / canva / udemy / paypal / digitalocean / namecheap / gitlab / shein，TTL 取常见档位）
+按「设备私钥 + 端点」做 md5 派生——同一节点每次生成稳定，不同节点、不同账号各不相同，避免全网共用一套固定混淆指纹。
+`s1/s2` 固定 0、`h1..h4` 固定 1–4，保持标准 WireGuard 握手类型字（改了 WARP 服务端不认）。
+
 订阅响应头：
 
 ```
