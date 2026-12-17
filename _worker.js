@@ -25,7 +25,8 @@
  *   POST /api/subtoken/reset  重置订阅 token
  *   POST /api/reg             注册 WARP 凭证
  *   GET  /api/keys            导出完整凭证（含私钥，仅管理员）
- *   GET  /sub?token=...       订阅配置（按 UA 分流：UA 含 shadowrocket 返回小火箭订阅，其余返回 mihomo YAML）
+ *   GET  /sub?token=...       订阅配置（按 UA 分流：UA 含 shadowrocket 返回小火箭订阅，
+ *                             其余返回 mihomo YAML；YAML 会附带 VPN Gate OpenVPN 落地节点，见第 8.2 节）
  *   GET  /admin               301 -> /admin/
  *   GET  /admin/*             反代管理页静态资源
  * ========================================================================== */
@@ -66,6 +67,9 @@ const KV_WG = "warp:wg:v1";
 const KV_MASQUE = "warp:masque:v1";
 const KV_SUB_TOKEN = "auth:subToken";
 const KV_AUTH_FAIL = "auth:fail:";
+// VPN Gate 落地节点池快照：{at, nodes}（详见第 8.2 节）
+// v2：节点命名改为「<CC>住宅/机房-<n>」，旧 key（VPNGate-CC-n 命名）不再读取
+const KV_VPNGATE = "vpngate:pool:v2";
 
 const COOKIE_NAME = "warp_auth";
 const COOKIE_MAX_AGE = 2592000;          // 30 天
@@ -916,7 +920,8 @@ const IPV4_PREFIX_MAX = 32;
 const UINT32_SPACE = 4294967296;
 
 // mihomo 订阅模板：直接编辑下方 YAML 即可
-//（__PROXIES__ / __NODE_NAMES__ 由 renderMihomoConfig 按行替换，注释行不参与替换）。
+//（__PROXIES__ / __NODE_NAMES__ / __VPNGATE_PROXIES__ / __LANDING_PROXIES__
+//  由 renderMihomoConfig 按行替换，注释行不参与替换）。
 const MIHOMO_TEMPLATE = `
 # ============================================================================
 # mihomo 基础订阅模板（Warp.yaml 项目内置）
@@ -930,14 +935,20 @@ const MIHOMO_TEMPLATE = `
 #   节点名格式：协议-序号（不含端点，端点见各节点 server/port 字段）
 #   例：AmneziaWG-1 / MASQUE_H2-1 / MASQUE_H3-1（同协议内序号各自从 1 递增）
 #   协议固定三种：AmneziaWG、MASQUE_H2、MASQUE_H3（改标签见 PROTOCOL_* 常量）
-#   分组为「节点选择」（select）与「自动选择」（url-test），均引用全部节点，定义见下方 proxy-groups。
+#   分组为「🚀 节点选择」（select）、「⚡ 自动选择」（url-test）、「🏠 落地选择」（select），定义见下方 proxy-groups。
+#   组名以 emoji 开头便于在客户端里一眼区分用途（组名含 emoji 与空格，YAML 里一律双引号）。
 #   节点名含连字符与下划线（如 MASQUE_H2-1），流式列表里一律保持双引号（生成器已用 JSON.stringify 输出）。
 #
-# 占位符（只有这两个，名字固定，请勿新增第三个；按行替换，注释行不参与替换）：
+# 占位符（只有这四个，名字固定，请勿新增第五个；按行替换，注释行不参与替换）：
 #   __PROXIES__     位于 proxies: 之下，独占一行（保留 2 空格缩进）。
 #                   生成时被替换为节点列表项，每项以 "- " 开头、整体缩进 2 空格。
-#   __NODE_NAMES__  位于 proxy-groups 各分组的 proxies: 流式列表内（每个分组各出现一次）。
+#   __NODE_NAMES__  位于 proxy-groups 各分组的 proxies: 流式列表内（🚀 节点选择 / ⚡ 自动选择 各出现一次）。
 #                   生成时被替换为 "节点A", "节点B" 形式的逗号分隔带引号列表。
+#   __VPNGATE_PROXIES__  位于 proxies: 之下（__PROXIES__ 行之后），独占一行（保留 2 空格缩进）。
+#                   生成时被替换为 VPN Gate OpenVPN 落地节点列表项；无可用节点时整行删除。
+#   __LANDING_PROXIES__  位于「🏠 落地选择」分组的 proxies: 行（独占该行的值位置）。
+#                   生成时被替换为 ["🚀 节点选择"] 或 ["🚀 节点选择", "JP住宅-1", ...]。
+#                   首项固定为「🚀 节点选择」= 不套落地（沿用 🚀 节点选择 的结果）。
 #
 # 校验（生成后必做，替换后的成品文件）：
 #   mihomo -t -f ./warp.yaml
@@ -945,8 +956,11 @@ const MIHOMO_TEMPLATE = `
 # 自检（替换是否漏做；注释行里出现占位符名属正常，故先剔除注释行）：
 #   grep -vE '^[[:space:]]*#' ./warp.yaml | grep -nE '__[A-Z0-9_]+__'   # 必须无输出
 #
-# 兼容性：mihomo 内核 >= v1.18（含 Meta 分支）；已按 Clash Verge Rev / FlClash /
-#   OpenClash 的通用字段写，未使用任何只有单一客户端才认的私有字段。
+# 兼容性：mihomo 内核 >= v1.19.25（OpenVPN 出站自该版本引入，落地节点需此版本；建议 >= v1.19.29，
+#   data-ciphers / ping / handshake-timeout / tls-* 自该版本起才被解析）；已按 Clash Verge Rev /
+#   Clash Party / OpenClash 的通用字段写，未使用任何只有单一客户端才认的私有字段。
+#   注：FlClash 0.9.6+ 改用 Concord（Rust）内核，会因 VPN Gate 的 X.509 v1 客户端证书报
+#   UnsupportedCertVersion 而 set aside 全部落地节点（WARP 节点不受影响）。
 #
 # 注意：本文件单独运行会因 proxies 为空（仍是占位符字符串）而报错，属预期行为。
 # ============================================================================
@@ -1065,26 +1079,36 @@ sniffer:
 
 # ---------------------------------------------------------------------------
 # 6. proxies（占位符：生成时整行替换为节点列表，每项 2 空格缩进 + "- " 开头）
+#    __VPNGATE_PROXIES__ 行 = VPN Gate OpenVPN 落地节点（无可用节点时整行删除）
 # ---------------------------------------------------------------------------
 proxies:
   __PROXIES__
+  __VPNGATE_PROXIES__
 
 # ---------------------------------------------------------------------------
 # 7. proxy-groups（分组名被 rules 与生成器引用，改名需同步改 rules）
-#    节点选择（手选）→ 自动选择（测速）；两者均引用全部节点，节点名自带协议 / 序号，便于手选与排障
+#    🚀 节点选择（手选）→ ⚡ 自动选择（测速）；两者均引用全部 WARP 节点，节点名自带协议 / 序号，便于手选与排障
+#    🏠 落地选择（默认首项「🚀 节点选择」= 不套落地）→ 🚀 节点选择（沿用其结果）/ 某个落地节点（链式出口）
+#    组名以 emoji 开头便于一眼区分用途；组名含 emoji 与空格，必须双引号（JSON.stringify 风格）。
 # ---------------------------------------------------------------------------
 proxy-groups:
-  # 主选择器：默认跟随「自动选择」，也可手选具体节点或直连
-  - name: 节点选择
+  # 主选择器：默认跟随「⚡ 自动选择」，也可手选具体节点或 DIRECT
+  - name: "🚀 节点选择"
     type: select
-    proxies: [自动选择, __NODE_NAMES__, DIRECT]
+    proxies: ["⚡ 自动选择", __NODE_NAMES__, DIRECT]
   # 延迟自动测速：全部节点里挑当前最快的
-  - name: 自动选择
+  - name: "⚡ 自动选择"
     type: url-test
     url: "https://www.gstatic.com/generate_204"
     interval: 150
     tolerance: 50
     proxies: [__NODE_NAMES__]
+  # 住宅落地出口：默认首项「🚀 节点选择」= 不追加落地（沿用 🚀 节点选择 的结果，保持原行为）；
+  # 选中任一落地节点即链式：🚀 节点选择（WARP 载体，见节点块的 dialer-proxy）→ VPN Gate OpenVPN 出口
+  # 注意：mihomo 的 openvpn 出站只支持 TCP，VPN Gate 侧也只发 IPv4（节点块里 udp: true 仅为内核 outbound 宣告）
+  - name: "🏠 落地选择"
+    type: select
+    proxies: __LANDING_PROXIES__
 
 # ---------------------------------------------------------------------------
 # 8. rule-providers（规则集在线拉取 + 本地缓存，无需内置大文件）
@@ -1093,10 +1117,10 @@ proxy-groups:
 #    整体替换为
 #      https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/
 #    即从 jsDelivr 换回 GitHub 直连（两条链路均已实测可用）。
-#    关于 proxy: DIRECT —— 规则集默认走「规则匹配」下载，会命中 MATCH 落到「节点选择」；
+#    关于 proxy: DIRECT —— 规则集默认走「规则匹配」下载，会命中 MATCH 落到「🏠 落地选择」；
 #    节点全不可用时规则集永远拉不下来（ruleCount 恒为 0），分流形同失效。
 #    jsDelivr 国内可直连，故显式 proxy: DIRECT：没有可用节点也能拉到规则集。
-#    若把 URL 换成 raw.githubusercontent 且本机直连不通，再把 proxy: DIRECT 改为 proxy: 节点选择。
+#    若把 URL 换成 raw.githubusercontent 且本机直连不通，再把 proxy: DIRECT 改为 proxy: 🏠 落地选择。
 # ---------------------------------------------------------------------------
 rule-providers:
   # 内网 / RFC1918 网段（CIDR 列表，避免局域网流量被 MATCH 丢进代理）
@@ -1165,12 +1189,12 @@ rules:
   - RULE-SET,cn-domain,DIRECT
   # 国内 IP 直连（no-resolve：不触发额外 DNS 解析）
   - RULE-SET,cn-ip,DIRECT,no-resolve
-  # 境外域名走代理
-  - RULE-SET,proxy-domain,节点选择
+  # 境外域名走代理（先经「🏠 落地选择」：默认首项 🚀 节点选择 = 不套落地）
+  - RULE-SET,proxy-domain,🏠 落地选择
   # geodata 兜底：国内 IP 仍直连
   - GEOIP,CN,DIRECT
-  # 其余全部走代理
-  - MATCH,节点选择
+  # 其余全部走代理（经「🏠 落地选择」出网）
+  - MATCH,🏠 落地选择
 
 `;
 
@@ -1567,7 +1591,7 @@ function masqueNode(dev, endpoint, name, network) {
   - name: ${JSON.stringify(String(name))}
     type: masque
     server: ${target.ip}
-    port: ${target.port}${network === "h2" ? "\n    network: h2" : "\n    network: quic"}
+    port: ${target.port}${network === "h2" ? "\n    network: h2" : ""}
     uri: ${EDGE_URI}
     sni: ${随机SNI域名()}
     private-key: "${dev.privateKey}"
@@ -1664,26 +1688,72 @@ function renderNodeNames(nodeNames) {
 }
 
 /**
+ * 把「🏠 落地选择」分组的成员列表渲染成流式列表（`["🚀 节点选择"]` 或 `["🚀 节点选择", "JP住宅-1", ...]`）。
+ * 首项固定为「🚀 节点选择」= 不套落地（沿用 🚀 节点选择 的结果，行为等价于「不套落地」）；
+ * 所有项（含首项）统一 JSON.stringify：组名含 emoji 与空格，带双引号才能被 YAML 正确解析。
+ * @param {string[]} vpnGateNames 落地节点名列表
+ * @returns {string} 带方括号的流式列表文本；非数组/空数组时返回 `["🚀 节点选择"]`
+ */
+function renderLandingProxies(vpnGateNames) {
+    const names = Array.isArray(vpnGateNames) ? vpnGateNames : [];
+    const items = [JSON.stringify("🚀 节点选择")];
+    for (const name of names) {
+        const text = name === null || name === undefined ? "" : String(name);
+        if (!text) continue;
+        items.push(JSON.stringify(text));
+    }
+    return `[${items.join(", ")}]`;
+}
+
+/**
  * 按 MIHOMO_TEMPLATE 头部注释的占位符约定，把模板 + 节点数据渲染成最终订阅。
  * 按行处理并跳过注释行：模板头注释里写着占位符名本身，全局 replaceAll 会污染注释。
  *
+ * 四个占位符（缺省参数保证旧调用方行为不变）：
+ *   - __PROXIES__          独占行，整体替换为 proxies 块；
+ *   - __VPNGATE_PROXIES__  独占行，有落地节点则替换为节点块（其前补 1 个空行，与 WARP 节点块
+ *                          的分块风格一致），无则整行删除（不留空行）；
+ *   - __NODE_NAMES__       行内替换为全部 WARP 节点名（🚀 节点选择 / ⚡ 自动选择 两组各一次）；
+ *   - __LANDING_PROXIES__  行内替换为 ["🚀 节点选择"] 或 ["🚀 节点选择", "JP住宅-1", ...]。
+ *
  * @param {string} template MIHOMO_TEMPLATE 原文
- * @param {{proxies: string, nodeNames: string[]}} data
+ * @param {{proxies: string, nodeNames: string[], vpnGateProxies?: string, vpnGateNames?: string[]}} data
  *        proxies: 节点块文本，首字符为 "\n"（"\n  - name: ..."）；
- *        nodeNames: 平铺的节点名列表，注入 __NODE_NAMES__
+ *        nodeNames: 平铺的节点名列表，注入 __NODE_NAMES__；
+ *        vpnGateProxies: VPN Gate 节点块文本（首字符为 "\n"，相邻节点块之间以 1 个空行分隔），
+ *                        省略/空串时删除占位行；
+ *        vpnGateNames: VPN Gate 节点名列表，注入 __LANDING_PROXIES__
  * @returns {string} 可被 mihomo 直接加载的完整 YAML
  */
-function renderMihomoConfig(template, { proxies, nodeNames }) {
+function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "", vpnGateNames = [] }) {
     if (!proxies || !proxies.trim()) throw new Error("proxies block is empty");
     const names = renderNodeNames(nodeNames);
-    const out = template
-        .split("\n")
-        .map((line) => {
-            if (/^\s*#/.test(line)) return line;
-            if (line.trim() === "__PROXIES__") return proxies.trimEnd().replace(/^\n/, "");
-            return line.split("__NODE_NAMES__").join(names);
-        })
-        .join("\n");
+    const landing = renderLandingProxies(vpnGateNames);
+    const gateBlock = (vpnGateProxies === null || vpnGateProxies === undefined ? "" : String(vpnGateProxies))
+        .trimEnd()
+        .replace(/^\n/, "");
+    const lines = [];
+    for (const line of String(template).split("\n")) {
+        if (/^\s*#/.test(line)) {
+            lines.push(line);
+            continue;
+        }
+        if (line.trim() === "__PROXIES__") {
+            lines.push(proxies.trimEnd().replace(/^\n/, ""));
+            continue;
+        }
+        if (line.trim() === "__VPNGATE_PROXIES__") {
+            // 无落地节点时不输出该行（整行删除，不留下缩进空行）
+            // 有落地节点时先补一个空行：与 WARP 节点块之间的分块风格保持一致（恰好 1 个空行）
+            if (gateBlock) {
+                lines.push("");
+                lines.push(gateBlock);
+            }
+            continue;
+        }
+        lines.push(line.split("__NODE_NAMES__").join(names).split("__LANDING_PROXIES__").join(landing));
+    }
+    const out = lines.join("\n");
     const dataLines = out
         .split("\n")
         .filter((l) => !/^\s*#/.test(l))
@@ -1694,14 +1764,23 @@ function renderMihomoConfig(template, { proxies, nodeNames }) {
 }
 
 /**
- * 生成最终订阅 YAML：按 CFG.endpoints 交叉展开生成全部节点，并填充策略组与节点名。
+ * 生成最终订阅 YAML：按 CFG.endpoints 交叉展开生成全部 WARP 节点，填充策略组与节点名，
+ * 并把已选点的 VPN Gate OpenVPN 落地节点（带 name）拼进 proxies 与「🏠 落地选择」分组。
+ * 节点块排版：WARP 块之间、落地节点块之间、以及最后一个 WARP 块与首个落地节点块之间，
+ * 均以恰好 1 个空行分隔（空行对 YAML 合法，便于人眼分辨相邻节点块）。
  * @param {object} wg AmneziaWG 设备记录
  * @param {object} masque MASQUE 设备记录
+ * @param {object[]} [vpnGateNodes] 已选点的 VPN Gate 节点数组（元素含 name 与渲染所需字段）；
+ *        省略/空数组时「🏠 落地选择」只有 ["🚀 节点选择"]（不套落地），输出为 WARP 节点 + 3 个分组
  * @returns {string} 可被 mihomo 直接加载的完整 YAML（确定性输出，无时间戳）
  */
-function 生成完整配置(wg, masque) {
+function 生成完整配置(wg, masque, vpnGateNodes = []) {
     const { proxies, nodeNames } = 生成proxies(wg, masque);
-    return renderMihomoConfig(MIHOMO_TEMPLATE, { proxies, nodeNames });
+    const gate = Array.isArray(vpnGateNodes) ? vpnGateNodes : [];
+    // 每个落地节点块自带前导 "\n"；用 "\n" 连接后相邻两块之间恰好是 1 个空行
+    const vpnGateProxies = gate.map(renderVpnGateProxy).join("\n");
+    const vpnGateNames = gate.map((node) => String(node.name));
+    return renderMihomoConfig(MIHOMO_TEMPLATE, { proxies, nodeNames, vpnGateProxies, vpnGateNames });
 }
 
 /* ---------------------------------------------------------------------------
@@ -1889,6 +1968,582 @@ function 生成Shadowrocket订阅(wg, masque) {
     const links = 生成Shadowrocket链接(wg, masque);
     if (!links.length) throw new Error("shadowrocket subscription is empty");
     return b64(te.encode(links.join("\n")));
+}
+
+/* ---------------------------------------------------------------------------
+ * 8.2 VPN Gate 住宅落地：OpenVPN 节点池（仅 mihomo YAML 订阅附带）
+ *
+ * 数据来源：VPN Gate 公共 API（CSV，第 14 列 = 整份 .ovpn 的 base64）。
+ * 取舍（见 demo/XEHN VPNGate OpenVPN 家宽落地实现分析.md §2.1 / §5.1 / §6 / §12）：
+ *   - 只收 TCP：mihomo 的 openvpn 出站只有 TCP 拨号路径，UDP 中继不可能可用；
+ *   - 只收内联 ca / cert / key 齐全的 profile：缺凭据无法渲染出站；
+ *   - 落地节点经载体拨出：节点块固定带 dialer-proxy（指向「🚀 节点选择」）；
+ *   - 家宽 / 机房用离线先验：HostName 以 public-vpn 开头视为机房（排序靠后），其余按家宽；
+ *   - 节点命名：`<国家代码>住宅-<序号>`（家宽）/ `<国家代码>机房-<序号>`（public-vpn 机房）；
+ *   - 池是快照不累积：KV 成功缓存 3h，失败 / 空结果负缓存 5min。
+ * 任何失败（网络、解析、KV）都不影响订阅生成：落地节点为空时「🏠 落地选择」只剩 ["🚀 节点选择"]。
+ * ------------------------------------------------------------------------- */
+
+/** VPN Gate 公共 API 地址（iphone CSV 接口，第 14 列为 .ovpn 的 base64）。 */
+const VPNGATE_API_URL = "https://www.vpngate.net/api/iphone/";
+/** 单次订阅最多注入的落地节点数（与上游客户端连接候选上限一致）。 */
+const VPNGATE_MAX_NODES = 24;
+/** 拉取 VPN Gate API 的超时（毫秒）。 */
+const VPNGATE_TIMEOUT_MS = 6000;
+/** 节点池成功结果的 KV 缓存时长（秒）。 */
+const VPNGATE_CACHE_TTL = 10800;
+/** 拉取失败 / 0 个有效节点时的负缓存时长（秒），避免每次拉订阅都打上游。 */
+const VPNGATE_FAIL_TTL = 300;
+/** 落地节点块 dialer-proxy 固定指向的分组（WARP 载体，组名带 emoji）。 */
+const VPNGATE_DIALER_PROXY = "🚀 节点选择";
+/** 落地节点命名的类别后缀：家宽（普通节点，排序靠前）与机房（public-vpn 前缀的节点）。 */
+const VPNGATE_LABEL_HOME = "住宅";
+const VPNGATE_LABEL_IDC = "机房";
+/**
+ * 落地节点名的合法格式（校验 KV 里可能存在的旧版本 / 损坏节点）。
+ * 形如 `JP住宅-1`、`KR机房-2`：国家代码（大写字母/数字）+ 类别（住宅|机房）+ 连字符 + 从 1 递增的序号。
+ */
+const VPNGATE_NAME_RE = /^[A-Z0-9]+(?:住宅|机房)-[1-9]\d*$/;
+/** CSV 最多解析的行数（解析满即停）。 */
+const VPNGATE_PARSE_CAP = 600;
+/** 请求 VPN Gate API 时携带的 User-Agent。 */
+const VPNGATE_USER_AGENT = "Warp.yaml";
+/** .ovpn 缺省值：remote 未写端口、dev、ping、ping-restart 倍数、握手超时。 */
+const VPNGATE_DEFAULT_PORT = 1194;
+const VPNGATE_DEFAULT_DEV = "tun";
+const VPNGATE_DEFAULT_PING = 10;
+const VPNGATE_PING_RESTART_FACTOR = 6;
+const VPNGATE_HANDSHAKE_TIMEOUT = 30;
+/** 允许出现在节点块里的 TLS 静态密钥字段名（三者互斥，按此优先级只输出一个；也是渲染白名单）。 */
+const VPNGATE_TLS_KIND_ORDER = ["tls-crypt-v2", "tls-crypt", "tls-auth"];
+/** 内联块标签 → 收集桶（`<tag>` … `</tag>`）：ca / cert / key 必备，tls-* 可选。 */
+const VPNGATE_INLINE_TAGS = ["ca", "cert", "key", "tls-auth", "tls-crypt", "tls-crypt-v2"];
+
+/**
+ * 解析一行 CSV（支持引号字段）。
+ * 规则：引号内逗号不切分；`""` 转义为一个 `"`；未闭合的引号容错（已收集内容照常返回）。
+ * @param {string} line 单行 CSV 原文
+ * @returns {string[]} 字段数组（原样，不 trim）
+ */
+function splitVpnGateCsvLine(line) {
+    const fields = [];
+    let cur = "";
+    let quoted = false;
+    for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (quoted) {
+            if (ch === '"') {
+                if (line[i + 1] === '"') {
+                    cur += '"';
+                    i += 1;
+                } else {
+                    quoted = false;
+                }
+            } else {
+                cur += ch;
+            }
+            continue;
+        }
+        if (ch === '"' && cur === "") {
+            quoted = true;
+            continue;
+        }
+        if (ch === ",") {
+            fields.push(cur);
+            cur = "";
+            continue;
+        }
+        cur += ch;
+    }
+    fields.push(cur);
+    return fields;
+}
+
+/**
+ * 取 CSV 第 14 列（OpenVPN_ConfigData_Base64）并解码成 .ovpn 文本。
+ * 解码链路：atob → Uint8Array → TextDecoder("utf-8")；失败返回空串（该行会被丢弃）。
+ * @param {unknown} field CSV 第 14 列原文
+ * @returns {string} .ovpn 文本，或空串表示不可用
+ */
+function decodeVpnGateProfile(field) {
+    const raw = String(field === null || field === undefined ? "" : field).replace(/\s+/g, "");
+    if (!raw) return "";
+    try {
+        const bytes = Uint8Array.from(atob(raw), (c) => c.charCodeAt(0));
+        return new TextDecoder("utf-8").decode(bytes);
+    } catch {
+        return "";
+    }
+}
+
+/**
+ * 解析 VPN Gate API 的 CSV 正文，返回可用字段数组列表。
+ * 规则：去 CR；跳过空行、`*` 开头行、`#` 开头行；列数 < 15 跳过；`fields[1] === "IP"` 表头跳过；
+ * 最多解析 VPNGATE_PARSE_CAP 行（解析满即停）。
+ * @param {string} text API 响应正文
+ * @returns {string[][]} 字段数组列表
+ */
+function parseVpnGateCsv(text) {
+    const rows = [];
+    const lines = String(text === null || text === undefined ? "" : text).replace(/\r/g, "").split("\n");
+    for (const line of lines) {
+        if (rows.length >= VPNGATE_PARSE_CAP) break;
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        if (trimmed.startsWith("*")) continue;
+        if (trimmed.startsWith("#")) continue;
+        const fields = splitVpnGateCsvLine(line);
+        if (fields.length < 15) continue;
+        const second = fields[1] === null || fields[1] === undefined ? "" : String(fields[1]).trim();
+        if (second === "IP") continue;
+        rows.push(fields);
+    }
+    return rows;
+}
+
+/**
+ * 归一 OpenVPN 的 proto 取值：TCP 系 / 未知 / 缺失 → "tcp"（按 TCP 处理），UDP 系 → "udp"。
+ * TCP 系含 tcp、tcp-client、tcp4、tcp6（及其 -client 变体）；UDP 系含 udp、udp4、udp6。
+ * @param {unknown} raw proto 原值
+ * @returns {"tcp"|"udp"}
+ */
+function normalizeOpenVpnProto(raw) {
+    const v = String(raw === null || raw === undefined ? "" : raw).trim().toLowerCase();
+    if (v === "udp" || v === "udp4" || v === "udp6") return "udp";
+    return "tcp";
+}
+
+/**
+ * 归一 comp-lzo 取值：裸 `comp-lzo` 视为 "yes"，`no` 归一为空串（不输出），其余原样小写。
+ * @param {unknown} value comp-lzo 后的参数
+ * @returns {string} 可写入 YAML 的值，空串表示省略该字段
+ */
+function normalizeCompLzo(value) {
+    const v = String(value === null || value === undefined ? "" : value).trim().toLowerCase();
+    if (!v) return "yes";
+    if (v === "no") return "";
+    return v;
+}
+
+/**
+ * 解析非负整数参数（ping / ping-restart 用）；非法或 <= 0 返回 0（表示未给）。
+ * @param {unknown} value 参数原文
+ * @returns {number}
+ */
+function parsePositiveInt(value) {
+    const text = String(value === null || value === undefined ? "" : value).trim();
+    if (!/^\d{1,6}$/.test(text)) return 0;
+    const n = Number(text);
+    return n > 0 ? n : 0;
+}
+
+/**
+ * 从内联块收集结果里挑出唯一一个 TLS 静态密钥块（互斥，按 tls-crypt-v2 > tls-crypt > tls-auth）。
+ * @param {Record<string, string[]>} blocks 标签 → 块内容行数组
+ * @returns {{kind: string, value: string}} kind 为空串表示没有该块
+ */
+function pickVpnGateTlsBlock(blocks) {
+    for (const kind of VPNGATE_TLS_KIND_ORDER) {
+        const value = (blocks[kind] || []).join("\n").trim();
+        if (value) return { kind, value };
+    }
+    return { kind: "", value: "" };
+}
+
+/**
+ * 解析 `.ovpn` 文本（只取渲染 mihomo openvpn 出站所需的字段）。
+ *
+ * 支持形态：行级指令 + 内联块（<ca> <cert> <key> <tls-auth> <tls-crypt> <tls-crypt-v2>，
+ * 块内容按行拼接后 trim）；CRLF 先归一为 LF；`#` / `;` 开头的注释行忽略。
+ *
+ * 判定不可用（返回 null）的情形：
+ *   - 没有 remote（或 host 为空），或 remote 显式写的端口不是 1..65535 的整数；
+ *   - proto 归一为 udp（mihomo 的 openvpn 出站只有 TCP 拨号路径）；
+ *   - 内联 ca / cert / key 任一缺失。
+ *
+ * @param {string} text .ovpn 原文
+ * @returns {{host: string, port: number, proto: string, dev: string, cipher: string,
+ *            dataCiphers: string[], auth: string, ca: string, cert: string, key: string,
+ *            tlsKind: string, tlsValue: string, keyDirection: string, compLzo: string,
+ *            ping: number, pingRestart: number}|null}
+ */
+function parseOpenVpnProfile(text) {
+    const lines = String(text === null || text === undefined ? "" : text).replace(/\r/g, "").split("\n");
+    const blocks = {};
+    for (const tag of VPNGATE_INLINE_TAGS) blocks[tag] = [];
+
+    let openTag = "";
+    let seenRemote = false;
+    let remoteHost = "";
+    let remotePort = VPNGATE_DEFAULT_PORT;
+    let portBad = false;
+    let remoteProto = "";
+    let protoDirective = "";
+    let dev = "";
+    let cipher = "";
+    let dataCiphers = [];
+    let auth = "";
+    let compLzo = "";
+    let keyDirection = "";
+    let ping = 0;
+    let pingRestart = 0;
+
+    for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (openTag) {
+            if (line.toLowerCase() === `</${openTag}>`) openTag = "";
+            else blocks[openTag].push(rawLine);
+            continue;
+        }
+        if (!line) continue;
+        if (line.startsWith("#") || line.startsWith(";")) continue;
+
+        const tagMatch = /^<([A-Za-z0-9-]+)>$/.exec(line);
+        if (tagMatch) {
+            const tag = tagMatch[1].toLowerCase();
+            if (VPNGATE_INLINE_TAGS.includes(tag)) {
+                openTag = tag;
+                blocks[tag] = [];
+            }
+            continue;
+        }
+
+        const parts = line.split(/\s+/);
+        const directive = parts[0].toLowerCase();
+        if (directive === "remote") {
+            // 只取第一条 remote；显式端口非法 → 整个节点跳过
+            if (!seenRemote) {
+                seenRemote = true;
+                remoteHost = (parts[1] || "").trim();
+                if (parts.length > 2) {
+                    const port = normalizePort(parts[2]);
+                    if (port) remotePort = port;
+                    else portBad = true;
+                }
+                if (parts.length > 3) remoteProto = parts[3];
+            }
+            continue;
+        }
+        if (directive === "proto") { protoDirective = parts[1] || ""; continue; }
+        if (directive === "dev") { dev = (parts[1] || "").trim(); continue; }
+        if (directive === "cipher") { cipher = (parts[1] || "").trim(); continue; }
+        if (directive === "data-ciphers") {
+            dataCiphers = line.slice(directive.length).split(/[\s:]+/).map((s) => s.trim()).filter(Boolean);
+            continue;
+        }
+        if (directive === "auth") { auth = (parts[1] || "").trim(); continue; }
+        if (directive === "comp-lzo") { compLzo = normalizeCompLzo(parts.slice(1).join(" ")); continue; }
+        if (directive === "key-direction") { keyDirection = (parts[1] || "").trim(); continue; }
+        if (directive === "ping") {
+            const n = parsePositiveInt(parts[1]);
+            if (n) ping = n;
+            continue;
+        }
+        if (directive === "ping-restart") {
+            const n = parsePositiveInt(parts[1]);
+            if (n) pingRestart = n;
+            continue;
+        }
+    }
+
+    if (!seenRemote || !remoteHost || portBad) return null;
+    if (normalizeOpenVpnProto(remoteProto || protoDirective) !== "tcp") return null;
+
+    const ca = blocks.ca.join("\n").trim();
+    const cert = blocks.cert.join("\n").trim();
+    const key = blocks.key.join("\n").trim();
+    if (!ca || !cert || !key) return null;
+
+    const tls = pickVpnGateTlsBlock(blocks);
+    const pingSec = ping > 0 ? ping : VPNGATE_DEFAULT_PING;
+    let restartSec = pingRestart > 0 ? pingRestart : pingSec * VPNGATE_PING_RESTART_FACTOR;
+    if (restartSec <= pingSec) restartSec = pingSec * VPNGATE_PING_RESTART_FACTOR;
+
+    return {
+        host: remoteHost,
+        port: remotePort,
+        proto: "tcp",
+        dev: dev || VPNGATE_DEFAULT_DEV,
+        cipher,
+        dataCiphers,
+        auth,
+        ca,
+        cert,
+        key,
+        tlsKind: tls.kind,
+        tlsValue: tls.value,
+        keyDirection,
+        compLzo,
+        ping: pingSec,
+        pingRestart: restartSec,
+    };
+}
+
+/**
+ * 把 CSV 里的数值列转成有限数字（空 / 非法 / NaN → 0）。
+ * @param {unknown} value 列原文
+ * @returns {number}
+ */
+function toFiniteNumber(value) {
+    const n = Number(String(value === null || value === undefined ? "" : value).trim());
+    return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * 把 CountryShort 清洗成节点名里的国家代码：大写、只留 `[A-Z0-9]`，结果为空则用 "XX"。
+ * @param {unknown} raw CountryShort 原值
+ * @returns {string}
+ */
+function sanitizeCountryCode(raw) {
+    const cleaned = String(raw === null || raw === undefined ? "" : raw)
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, "");
+    return cleaned || "XX";
+}
+
+/**
+ * 落地节点排序比较器（顺序固定）：
+ *   机房/家宽（家宽在前）→ Score 降序 → Speed 降序 → Ping 升序（<=0/缺失视为无穷）→ host 升序 → port 升序。
+ * @param {object} a 节点 A
+ * @param {object} b 节点 B
+ * @returns {number}
+ */
+function compareVpnGateNodes(a, b) {
+    if (a.classRank !== b.classRank) return a.classRank - b.classRank;
+    if (a.score !== b.score) return b.score - a.score;
+    if (a.speed !== b.speed) return b.speed - a.speed;
+    const pa = a.pingMs > 0 ? a.pingMs : Infinity;
+    const pb = b.pingMs > 0 ? b.pingMs : Infinity;
+    if (pa < pb) return -1;
+    if (pa > pb) return 1;
+    if (a.host !== b.host) return a.host < b.host ? -1 : 1;
+    return a.port - b.port;
+}
+
+/**
+ * 选点：先按排序顺序取每个国家的第一个节点（保证国家覆盖），再按排序顺序补满上限。
+ * @param {object[]} nodes 已排序的节点列表
+ * @param {number} max 上限
+ * @returns {object[]} 选中的节点（顺序 = 先国家覆盖、后补满）
+ */
+function selectVpnGateNodes(nodes, max) {
+    const limit = max > 0 ? max : 0;
+    if (!limit) return [];
+    const picked = [];
+    const pickedNodes = new Set();
+    const covered = new Set();
+    for (const node of nodes) {
+        if (picked.length >= limit) break;
+        const cc = sanitizeCountryCode(node.countryShort);
+        if (covered.has(cc)) continue;
+        covered.add(cc);
+        picked.push(node);
+        pickedNodes.add(node);
+    }
+    for (const node of nodes) {
+        if (picked.length >= limit) break;
+        if (pickedNodes.has(node)) continue;
+        picked.push(node);
+        pickedNodes.add(node);
+    }
+    return picked;
+}
+
+/**
+ * 给选中的节点命名：`<CC>住宅-<n>`（家宽）或 `<CC>机房-<n>`（public-vpn 机房）。
+ * 序号按 `(国家代码 | 类别)` 维度在最终选点顺序中从 1 递增，保证唯一且可读
+ * （如 `JP住宅-1`、`JP住宅-2`、`JP机房-1` 各自独立计数）。
+ * @param {object[]} nodes 选中的节点
+ * @returns {object[]} 带 name 字段的新节点数组（不改原对象）
+ */
+function nameVpnGateNodes(nodes) {
+    const counters = new Map();
+    return nodes.map((node) => {
+        const cc = sanitizeCountryCode(node && node.countryShort);
+        const label = node && node.classRank === 1 ? VPNGATE_LABEL_IDC : VPNGATE_LABEL_HOME;
+        const key = `${cc}|${label}`;
+        const index = (counters.get(key) || 0) + 1;
+        counters.set(key, index);
+        return { ...node, name: `${cc}${label}-${index}` };
+    });
+}
+
+/**
+ * 从 VPN Gate API 的 CSV 正文构建落地节点池（解析 → 过滤 → 去重 → 排序 → 选点 → 命名）。
+ * 过滤条件：.ovpn 可解码、TCP、remote 合法、内联 ca/cert/key 齐全；
+ * 按 `host|port` 去重（保留 CSV 中先出现的）；最多保留 VPNGATE_MAX_NODES 个。
+ * @param {string} csvText HTTP 响应正文
+ * @returns {object[]} 带 name 的落地节点数组（可能为空）
+ */
+function buildVpnGatePool(csvText) {
+    const rows = parseVpnGateCsv(csvText);
+    const seen = new Set();
+    const nodes = [];
+    for (const fields of rows) {
+        const profileText = decodeVpnGateProfile(fields[14]);
+        if (!profileText) continue;
+        const parsed = parseOpenVpnProfile(profileText);
+        if (!parsed) continue;
+        const key = `${parsed.host}|${parsed.port}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const hostName = String(fields[0] === null || fields[0] === undefined ? "" : fields[0]).trim();
+        nodes.push({
+            ...parsed,
+            hostName,
+            countryShort: String(fields[6] === null || fields[6] === undefined ? "" : fields[6]).trim(),
+            // 离线先验：public-vpn 前缀是机房（排后），其余视为家宽（排前）
+            classRank: /^public-vpn/i.test(hostName) ? 1 : 0,
+            score: toFiniteNumber(fields[2]),
+            speed: toFiniteNumber(fields[4]),
+            pingMs: toFiniteNumber(fields[3]),
+        });
+    }
+    nodes.sort(compareVpnGateNodes);
+    return nameVpnGateNodes(selectVpnGateNodes(nodes, VPNGATE_MAX_NODES));
+}
+
+/**
+ * 校验一条落地节点是否还能用于渲染（KV 里可能存着旧版本 / 损坏数据）。
+ * name 必须符合新命名格式（`JP住宅-1` / `JP机房-1`），因此旧命名缓存会被判为不可用。
+ * @param {unknown} node 待校验对象
+ * @returns {boolean}
+ */
+function isValidVpnGateNode(node) {
+    if (!node || typeof node !== "object") return false;
+    if (typeof node.name !== "string" || !node.name) return false;
+    // 只接受新命名格式（JP住宅-1 / JP机房-1），旧的 VPNGate-JP-1 缓存数据一律视为不可用
+    if (!VPNGATE_NAME_RE.test(node.name)) return false;
+    if (typeof node.host !== "string" || !node.host) return false;
+    if (!Number.isInteger(node.port) || node.port < PORT_MIN || node.port > PORT_MAX) return false;
+    for (const field of ["ca", "cert", "key"]) {
+        if (typeof node[field] !== "string" || !node[field]) return false;
+    }
+    return true;
+}
+
+/**
+ * 把一个落地节点渲染成 mihomo YAML 列表项（首字符为 "\n"，整体缩进 2 空格）。
+ * 字段顺序固定：name / type / server / port / proto / dev / [cipher] / [data-ciphers] / [auth] /
+ * ca / cert / key / [tls-*] / [key-direction] / [comp-lzo] / ping / ping-restart /
+ * handshake-timeout / udp / dialer-proxy。
+ * 字符串值统一 JSON.stringify（双引号 + 转义，PEM 换行保留为 \n 转义）；可选字段缺省则省略。
+ * @param {object} node 落地节点（需含 name / host / port / ca / cert / key）
+ * @returns {string} YAML 列表项文本
+ */
+function renderVpnGateProxy(node) {
+    const data = node && typeof node === "object" ? node : {};
+    const asText = (v) => (typeof v === "string" ? v : "");
+    const name = asText(data.name);
+    const host = asText(data.host);
+    const port = Number.isInteger(data.port) && data.port > 0 ? data.port : VPNGATE_DEFAULT_PORT;
+    const dev = asText(data.dev) || VPNGATE_DEFAULT_DEV;
+    const ping = Number.isInteger(data.ping) && data.ping > 0 ? data.ping : VPNGATE_DEFAULT_PING;
+    const pingRestart = Number.isInteger(data.pingRestart) && data.pingRestart > ping
+        ? data.pingRestart
+        : ping * VPNGATE_PING_RESTART_FACTOR;
+    const ciphers = Array.isArray(data.dataCiphers)
+        ? data.dataCiphers.filter((c) => typeof c === "string" && c)
+        : [];
+    // dev 正常是 tun / tap 这类简单词，直接裸写；含特殊字符时退回双引号避免破坏 YAML
+    const devLine = /^[A-Za-z0-9_-]+$/.test(dev) ? dev : JSON.stringify(dev);
+
+    const lines = [
+        `  - name: ${JSON.stringify(name)}`,
+        "    type: openvpn",
+        `    server: ${JSON.stringify(host)}`,
+        `    port: ${port}`,
+        "    proto: tcp",
+        `    dev: ${devLine}`,
+    ];
+    if (asText(data.cipher)) lines.push(`    cipher: ${JSON.stringify(asText(data.cipher))}`);
+    if (ciphers.length) {
+        lines.push(`    data-ciphers: [${ciphers.map((c) => JSON.stringify(c)).join(", ")}]`);
+    }
+    if (asText(data.auth)) lines.push(`    auth: ${JSON.stringify(asText(data.auth))}`);
+    lines.push(`    ca: ${JSON.stringify(asText(data.ca))}`);
+    lines.push(`    cert: ${JSON.stringify(asText(data.cert))}`);
+    lines.push(`    key: ${JSON.stringify(asText(data.key))}`);
+
+    // TLS 静态密钥字段名走白名单（防止 KV 里的坏数据往 YAML 里注入任意键名）
+    const tlsKind = asText(data.tlsKind);
+    const tlsValue = asText(data.tlsValue);
+    if (VPNGATE_TLS_KIND_ORDER.includes(tlsKind) && tlsValue) {
+        lines.push(`    ${tlsKind}: ${JSON.stringify(tlsValue)}`);
+    }
+    if (asText(data.keyDirection)) lines.push(`    key-direction: ${JSON.stringify(asText(data.keyDirection))}`);
+    if (asText(data.compLzo)) lines.push(`    comp-lzo: ${JSON.stringify(asText(data.compLzo))}`);
+
+    lines.push(`    ping: ${ping}`);
+    lines.push(`    ping-restart: ${pingRestart}`);
+    lines.push(`    handshake-timeout: ${VPNGATE_HANDSHAKE_TIMEOUT}`);
+    lines.push("    udp: true");
+    lines.push(`    dialer-proxy: ${JSON.stringify(VPNGATE_DIALER_PROXY)}`);
+    return `\n${lines.join("\n")}`;
+}
+
+/**
+ * 拉取 VPN Gate API 的 CSV 正文（6s 超时，仅 2xx 视为成功）。
+ * 任何失败（超时 / 网络异常 / 非 2xx）都返回空串，不抛错。
+ * @returns {Promise<string>} CSV 正文，或空串
+ */
+async function fetchVpnGateCsv() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+        try { controller.abort(); } catch { /* 忽略 */ }
+    }, VPNGATE_TIMEOUT_MS);
+    try {
+        const res = await fetch(VPNGATE_API_URL, {
+            method: "GET",
+            headers: { "User-Agent": VPNGATE_USER_AGENT },
+            signal: controller.signal,
+        });
+        if (!res || !res.ok) return "";
+        return await res.text();
+    } catch {
+        return "";
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * 取 VPN Gate 落地节点池（KV 缓存 → 未命中则拉取 API + 解析 + 选点 → 回写 KV）。
+ * 缓存语义（只用 KV，不做模块级内存缓存）：
+ *   - 命中：缓存 `{at, nodes}` 且 `Date.now() - at` 小于 TTL（有节点 3h / 空节点 5min），且节点全部通过基本校验；
+ *   - 未命中：拉取 API；有节点则写 `{at, nodes}`（TTL 3h），否则写 `{at, nodes: []}`（TTL 5min）。
+ * 永不抛错：任何异常 / 坏数据都按「没有可用落地节点」处理，返回 []。
+ * @param {object} env Worker 环境（需含 KV）
+ * @returns {Promise<object[]>} 带 name 的落地节点数组（可能为空）
+ */
+async function loadVPNGatePool(env) {
+    try {
+        const cached = await kvJson(env, KV_VPNGATE);
+        const now = Date.now();
+        if (cached && Array.isArray(cached.nodes)) {
+            const at = Number(cached.at) || 0;
+            const ttlMs = (cached.nodes.length ? VPNGATE_CACHE_TTL : VPNGATE_FAIL_TTL) * 1000;
+            if (at > 0 && now - at < ttlMs) {
+                if (cached.nodes.length === 0) return [];
+                if (cached.nodes.every(isValidVpnGateNode)) return cached.nodes;
+                // 缓存里的节点已损坏 → 视为未命中，继续走拉取
+            }
+        }
+
+        const csv = await fetchVpnGateCsv();
+        const nodes = csv ? buildVpnGatePool(csv) : [];
+        const savedAt = Date.now();
+        if (nodes.length) {
+            await kvPutJson(env, KV_VPNGATE, { at: savedAt, nodes }, { expirationTtl: VPNGATE_CACHE_TTL });
+            return nodes;
+        }
+        await kvPutJson(env, KV_VPNGATE, { at: savedAt, nodes: [] }, { expirationTtl: VPNGATE_FAIL_TTL });
+        return [];
+    } catch {
+        return [];
+    }
 }
 
 /* ============================================================================
@@ -2396,7 +3051,15 @@ async function handleSub(env, url, ua) {
     const shadowrocket = isShadowrocketUa(ua);
     let body = "";
     try {
-        body = shadowrocket ? 生成Shadowrocket订阅(wg, masque) : 生成完整配置(wg, masque);
+        if (shadowrocket) {
+            // 小火箭订阅不含落地节点：不请求 VPN Gate（也就不会为它写 KV 缓存）
+            body = 生成Shadowrocket订阅(wg, masque);
+        } else {
+            // YAML 订阅：同步取 VPN Gate 落地节点池。loadVPNGatePool 永不抛错，
+            // 失败 / 空结果时落地节点数组为空，生成的 YAML 里「🏠 落地选择」只剩 ["🚀 节点选择"]。
+            const vpnGateNodes = await loadVPNGatePool(env);
+            body = 生成完整配置(wg, masque, vpnGateNodes);
+        }
     } catch {
         // 凭证损坏同样不给提示，避免暴露内部状态
         return subNotFound();

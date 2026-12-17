@@ -2,73 +2,45 @@
 
 把 Cloudflare WARP 变成一条能直接粘进 **mihomo / Clash Meta** 的订阅链接。
 
-你只需要在自己 Cloudflare 账号里部署一个 Worker，打开网页点一下「初始化注册」，
-它会自动向 Cloudflare 注册 WARP 设备凭证、生成一份 **92 个节点** 的 mihomo 订阅配置，
-然后给你一条订阅链接（也可以直接扫码）。之后你只要把链接粘进客户端，就完事了。
-
-- 跑在**你自己的** Cloudflare 账号上，凭证只存在你自己的 KV 里
-- 不用买服务器、不用装环境、不用找机场
-- 管理面板有密码登录，订阅链接泄漏了一键就能作废重建
-
-项目源码：[CMToolbox/Warp.yaml](https://github.com/CMToolbox/Warp.yaml)
+![登录页面](./img/1.png)
+![后台页面](./img/2.png)
 
 ---
 
-## 🚀 一键部署（约 2 分钟）
+## 1. 🚀 一键部署
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/CMToolbox/Warp.yaml)
 
-**开始前准备**：一个 Cloudflare 账号 + 一个 GitHub 账号。
-（按钮会把本仓库复制一份到你自己的 GitHub 下，再交给 Cloudflare 构建部署。）
+1. 设置变量并绑定 KV 命名空间：
+  - 变量名称填写**ADMIN**，值则为你的管理员密码，后点击 `保存`即可。
+  - 在 `绑定`选项卡中选择 `添加绑定 +` > `KV 命名空间` > `添加绑定`，然后选择一个已有的命名空间或创建一个新的命名空间进行绑定。
+  - `变量名称`填写**KV**，然后点击 `添加绑定`即可。
 
-### 点完按钮做什么
+2. 点 **Deploy**，等 1–2 分钟。完成后会给你 `https://warp-yaml.<你的子域>.workers.dev` 这样的地址。
 
-1. 按提示登录 Cloudflare，并授权 GitHub。
-2. 在 Cloudflare 的部署配置页里确认三样东西：
+3. 访问后台：
+   - 访问 `https://warp-yaml.<你的子域>.workers.dev` 输入管理员密码即可登录后台。
 
-   | 配置项 | 说明 |
-   | --- | --- |
-   | **仓库名 / Worker 名称** | 默认 `warp-yaml`，不改也能用 |
-   | **KV 命名空间名称** | 这就是「绑定 KV」那一步：填个名字（如 `warp-yaml-KV`），Cloudflare 会自动在你的账号里创建 KV 命名空间、绑定成 `KV`，并顺手把 `wrangler.toml` 里的 `id` 改写成你账号下的真实 id。**不用手建 KV，也不用手改 id** |
-   | **管理员密码 `ADMIN`** | 唯一必需填写的机密。部署页会按仓库里的 `.dev.vars.example` 把它列为「密钥 / Secret」，直接在页面上填 |
+---
 
-3. 点 **Deploy**，等 1–2 分钟。完成后会给你 `https://warp-yaml.<你的子域>.workers.dev` 这样的地址。
+## 2. ⚙️ 手动部署
 
-### 万一部署页没让你填 ADMIN（30 秒补上）
+1. 部署 CF Worker：
+   - 在 CF Worker 控制台中创建一个新的 Worker。
+   - 将 [worker.js](https://github.com/CMToolbox/Warp.yaml/blob/main/_worker.js) 的内容粘贴到 Worker 编辑器中。
+   - 在左侧的 `设置`选项卡中，选择 `变量` > `添加变量`。
+     变量名称填写**ADMIN**，值则为你的管理员密码，后点击 `保存`即可。
 
-Cloudflare 部署页的字段会随版本调整。如果没出现 `ADMIN` 的填写框，部署完照着补一下就行（约 30 秒）：
+2. 绑定 KV 命名空间：
+   - 在 `绑定`选项卡中选择 `添加绑定 +` > `KV 命名空间` > `添加绑定`，然后选择一个已有的命名空间或创建一个新的命名空间进行绑定。
+   - `变量名称`填写**KV**，然后点击 `添加绑定`即可。
 
-1. 打开 [Cloudflare Dashboard](https://dash.cloudflare.com/) → 左侧 **Workers 和 Pages (Workers & Pages)** → 点开你刚部署的 Worker（默认名 `warp-yaml`）。
-2. **设置 (Settings)** → **变量和机密 (Variables and Secrets)** → **添加 (Add)** → 类型选 **机密 / Secret** → 变量名填 `ADMIN`（大小写必须一致）→ 值填你的管理员密码 → 保存。
-3. 按页面提示点一次 **部署 (Deploy)**，让改动生效。
+3. 给 Workers绑定 自定义域： 
+   - 在 workers控制台的 `触发器`选项卡，下方点击 `添加自定义域`。
+   - 填入你已转入 CF 域名解析服务的次级域名，例如:`warp.google.com`后 点击`添加自定义域`，等待证书生效即可。
 
-> 如果部署页也没提到 KV：同一页面的 **绑定 (Bindings)** → **添加** → **KV 命名空间**，
-> 变量名填 `KV`（必须一字不差），选一个命名空间（没有就点「创建」新建一个），然后重新部署一次。
-
-⚠️ 这两个东西缺一个都用不了：没配 `ADMIN` → 所有接口返回 `503 未配置 ADMIN`；
-没绑 `KV` → 接口返回 `500 未绑定 KV 命名空间`。
-
-### 备选部署方式（想折腾的看这里）
-
-**命令行 wrangler**
-
-```bash
-# 1) 创建 KV，记下输出里的 id
-npx wrangler kv namespace create KV
-
-# 2) 把这个 id 填进 wrangler.toml 的 [[kv_namespaces]] id
-#    （仓库里原有的 id 是作者账号的默认值，必须换成你自己的）
-
-# 3) 设置管理员密码（别写进 wrangler.toml）
-npx wrangler secret put ADMIN
-
-# 4) 部署
-npx wrangler deploy
-```
-
-**Cloudflare Pages（高级模式）**：Deploy Button 官方只支持 Workers，Pages 得手动来 —
-把仓库根目录当输出目录上传（`_worker.js` 必须在根目录），Pages 项目设置里把 KV 绑定变量名设为 `KV`、
-再加一个加密变量 `ADMIN`。如果走 wrangler 上传，记得先删掉 `wrangler.toml` 里的 `main` 字段。
+4. 访问后台：
+   - 访问 `https://warp.google.com` 输入管理员密码即可登录后台。
 
 ---
 
@@ -86,8 +58,6 @@ npx wrangler deploy
 1. 注册 WireGuard 凭证
 2. 注册 MASQUE 凭证
 
-注册请求通过项目配置的注册入口发出：每次随机选择入口顺序，某个入口不成功就自动切到下一个，
-入口内部再按版本降级链依次重试。通常 10–40 秒，期间别关页面。跑完显示「初始化完成」，两类凭证变成「已就绪」，订阅链接也同时生效。
 
 ### 3. 复制订阅链接
 
@@ -98,21 +68,14 @@ npx wrangler deploy
 - **导入 Clash**：尝试用 `clash://install-config?...` 唤起本机 Clash 客户端
 - **导入小火箭**：尝试用 `shadowrocket://add/sub://...` 唤起 Shadowrocket（小火箭）添加订阅
 
-同一条订阅地址会按请求的 User-Agent 自动分流：UA 小写包含 `shadowrocket` 时返回**小火箭专用订阅**
-（`wg://` / `masque://` 导入链接的 Base64 列表），其它任何 UA 返回 mihomo YAML，两套内容节点一一对应，
-因此面板里两个导入按钮用的都是同一个订阅地址，不需要分别复制。
+### 4. 可选：换成住宅 IP 出口（🏠 落地选择）
 
-把链接粘进 mihomo 内核的客户端（Clash Verge Rev / FlClash / OpenClash 等，**内核需 ≥ v1.18**）。
-默认策略组「节点选择」会走「自动选择」（自动测速挑最快），也可以手动指定某个节点。
+订阅里的「**🏠 落地选择**」分组默认首项是「**🚀 节点选择**」——不套任何落地，出口就是 WARP，
+行为和以前完全一样。把「🏠 落地选择」切到某个 `JP住宅-1` 这样的落地节点，就变成两跳链式出口：
 
-### 4. 日常维护
-
-| 想做的事 | 怎么做 |
-| --- | --- |
-| 刷新凭证（额度/注册信息） | 「WARP 凭证」→ **重新初始化**（会重新注册并覆盖现有凭证，客户端重新拉一次订阅即可） |
-| 作废旧订阅链接 | 「订阅分发」→ 危险区 **重置链接** → 旧链接立即失效，复制新链接重新导入 |
-| 看发生了什么 | 页面底部「运行日志」，保留最近 300 条，可一键复制 |
-| 退出登录 | 右上角「退出」 |
+```
+客户端 → 🏠 落地选择（选 JP住宅-1）→ 🚀 节点选择（WARP 载体）→ 目标站点
+```
 
 ### ❓ 常见问题
 
@@ -132,10 +95,6 @@ npx wrangler deploy
 | --- | --- | --- | --- |
 | `ADMIN` | ✅ **必填**（机密 / Secret） | — | 管理员密码，一切鉴权的根基。没配时所有 `/api/*` 返回 `503 未配置 ADMIN`。请用强密码，**不要**写进 `wrangler.toml` |
 | `KV` | ✅ **必需**（KV 绑定） | — | KV 命名空间，**变量名必须叫 `KV`**。存凭证与订阅 token。没绑时 `/api/*` 返回 `500 未绑定 KV 命名空间`，`/sub` 直接 404 |
-| `ADMIN_RAW_BASE` | 可选 | `https://raw.githubusercontent.com/CMToolbox/Warp.yaml/refs/heads/main/admin` | 管理面板静态资源（html/css/js）的来源地址。**建议改成你自己的仓库** `https://raw.githubusercontent.com/<你的用户名>/<仓库名>/refs/heads/main/admin`，别长期依赖别人的仓库 |
-
-> 💡 在 Dashboard 里改完变量或绑定，都要再点一次 **部署 (Deploy)** 才生效。
-> 可选变量留空也没关系，代码里都有默认值。
 
 ---
 
@@ -167,12 +126,16 @@ README.md          本文档
 
 | 协议 | `CFG.endpoints` 配置 | IP × 端口 | 节点数 | 节点类型 |
 | --- | --- | --- | --- | --- |
-| `AmneziaWG` | 3 个 CIDR（`162.159.192.0/24` / `162.159.195.0/24` / `188.114.96.0/24`，每次生成订阅时在各自网段内随机取 1 个主机地址，排除 `.0` 与 `.255`）× 12 个端口（`2408, 500, 1701, 4500, 854, 859, 864, 878, 880, 890, 894, 908`） | 3 × 12 | 36 | `wireguard` + `amnezia-wg-option` 混淆参数 |
+| `AmneziaWG` | 14 个 CIDR（`8.6.112.0/24`、`8.34.70.0/24`、`8.34.146.0/24`、`8.35.211.0/24`、`8.39.125.0/24`、`8.39.204.0/24`、`8.39.214.0/24`、`8.47.69.0/24`、`162.159.192.0/24`、`162.159.195.0/24`、`188.114.96.0/24`、`188.114.97.0/24`、`188.114.98.0/24`、`188.114.99.0/24`，每次生成订阅时在各自网段内随机取 1 个主机地址，排除 `.0` 与 `.255`）× 3 个端口（`2408, 500, 1701`） | 14 × 3 | 42 | `wireguard` + `amnezia-wg-option` 混淆参数 |
 | `MASQUE_H2` | 4 个 IP（`162.159.198.1/.2`、`162.159.199.1/.2`）× 7 个端口（`443, 500, 1701, 4500, 4443, 8443, 8095`） | 4 × 7 | 28 | `masque` + `network: h2`（TCP） |
 | `MASQUE_H3` | 与 `MASQUE_H2` 共用同一份 MASQUE 配置 | 4 × 7 | 28 | `masque` + `network: quic`（QUIC） |
 
-合计 **92 个节点**。缺省端口：AmneziaWG `2408`、MASQUE `443`；配置缺失或端口非法时自动回退缺省值。
+WARP 系合计 **98 个节点**。缺省端口：AmneziaWG `2408`、MASQUE `443`；配置缺失或端口非法时自动回退缺省值。
 节点名冲突时会追加 `-2` / `-3`（mihomo 不允许重名节点）。
+
+此外，YAML 订阅还会附带最多 **24 个 VPN Gate OpenVPN 落地节点**（`JP住宅-1` 这类命名，见下方「住宅落地」），
+所以一份完整 YAML 订阅的 `proxies` 通常是 **98 个 WARP 节点 + 最多 24 个落地节点 = 最多 122 个节点**；
+拉不到 VPN Gate 时就是 98 个节点（与是否带落地节点无关，WARP 节点数不变）。
 
 `ips` 的每个条目既可以是普通 IP（如 `162.159.198.1`，原样使用），也可以是 IPv4 CIDR（如
 `162.159.192.0/24`）：CIDR 条目在**每次请求 `/sub` 时**于该网段内随机取 1 个主机地址（prefix ≤ 30
@@ -180,15 +143,23 @@ README.md          本文档
 展开顺序不变；所以用 CIDR 配置的节点每次拉订阅拿到的 `server` 会不一样。非法 CIDR
 （如 `999.1.1.1/24`、`1.2.3.4/33`）不会把带 `/` 的原始串写进节点，而是回退该协议缺省 IP。
 
-策略组共 **2 个**，且都覆盖全部 92 个节点：
+策略组共 **3 个**（分组名以 emoji 开头，便于在客户端里一眼区分用途）：
 
 | 分组 | 类型 | 内容 |
 | --- | --- | --- |
-| `节点选择` | `select` | `自动选择` + 全部 92 个节点 + `DIRECT`（共 94 项） |
-| `自动选择` | `url-test` | 全部 92 个节点（`interval: 150`、`tolerance: 50`、`url: https://www.gstatic.com/generate_204`） |
+| `🚀 节点选择` | `select` | `⚡ 自动选择` + 全部 98 个 WARP 节点 + `DIRECT`（共 100 项） |
+| `⚡ 自动选择` | `url-test` | 全部 98 个 WARP 节点（`interval: 150`、`tolerance: 50`、`url: https://www.gstatic.com/generate_204`） |
+| `🏠 落地选择` | `select` | `🚀 节点选择` + 全部 VPN Gate 落地节点（最多 24 个），**默认第一项是 `🚀 节点选择`**（不套落地） |
 
-订阅正文由 `_worker.js` 内嵌的 `MIHOMO_TEMPLATE` 渲染，占位符只有两个：`__PROXIES__`（节点列表）
-与 `__NODE_NAMES__`（分组里的节点名），**按行替换、注释行不动**；渲染完还会自检一遍，若仍有 `__XXX__` 残留会直接报错。
+`rules:` 里 `RULE-SET,proxy-domain,...` 与兜底 `MATCH,...` 指向 `🏠 落地选择`，其余规则不变
+（内网 / 私有域名 / 国内域名 / 国内 IP / `GEOIP,CN` 一律 `DIRECT`，广告 `REJECT`）。
+所以落地分组保持默认首项 `🚀 节点选择` 时，代理流量走「🏠 落地选择 → 🚀 节点选择 → ⚡ 自动选择」，
+与只保留 WARP 时的行为等价；把「🏠 落地选择」切到某个 `JP住宅-1` 这类节点才是链式出口。
+
+订阅正文由 `_worker.js` 内嵌的 `MIHOMO_TEMPLATE` 渲染，占位符只有四个：`__PROXIES__`（WARP 节点列表）、
+`__NODE_NAMES__`（分组里的 WARP 节点名）、`__VPNGATE_PROXIES__`（落地节点列表，无节点时整行删除）、
+`__LANDING_PROXIES__`（落地分组的成员，渲染为 `["🚀 节点选择"]` 或 `["🚀 节点选择", "JP住宅-1", ...]`），
+**按行替换、注释行不动**；渲染完还会自检一遍，若仍有 `__XXX__` 残留会直接报错。
 MASQUE 节点的 `sni` 从内置的域名池随机取（`随机SNI域名()`），所以每次拉订阅拿到的 `sni` 会不一样，属正常现象。
 
 AmneziaWG 节点的 `amnezia-wg-option` 不写死全局值：`jc`（4–6）、`jmin`（10–50）、`jmax`（`jmin+20`–100）
@@ -206,6 +177,40 @@ Profile-web-page-url: https://<当前请求的 host>
 Cache-Control: no-store
 profile-update-interval: 24
 ```
+
+### 住宅落地（VPN Gate OpenVPN）
+
+YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染成 mihomo **原生 openvpn 出站**节点
+（`.ovpn` 里的 `ca` / `cert` / `key` 全部内联，所以不需要额外进程或 sidecar），放进「🏠 落地选择」分组：
+
+- **来源**：`https://www.vpngate.net/api/iphone/` 的 CSV（第 14 列是整份 `.ovpn` 的 base64），请求带
+  `User-Agent: Warp.yaml`，**6 秒超时**，只认 2xx 响应；CSV 最多解析 600 行。
+- **解析与过滤**：解 base64 → 解析 `.ovpn`（行级指令 + 内联块 `ca/cert/key/tls-auth/tls-crypt/tls-crypt-v2`）。
+  只保留 **TCP**（`proto` 归一：`tcp` / `tcp-client` / `tcp4` / `tcp6` 按 TCP；`udp` / `udp4` / `udp6` 直接丢弃；
+  未知或缺失按 TCP）且 **`ca` / `cert` / `key` 三个内联块齐全** 的节点；`remote` 的第一条为落地地址
+  （没写端口按 1194，写了非法端口则丢弃该节点）。按 `host|port` 去重。
+- **分类与排序**：离线先验——`HostName` 以 `public-vpn` 开头视为**机房**（排后），其余按**家宽**（排前）；
+  再按 `Score` 降序 → `Speed` 降序 → `Ping` 升序（≤0 / 缺失视为无穷）→ host 升序 → port 升序。
+- **选点与命名**：最多 24 个。先按排序顺序取**每个国家的第一个**（保证国家覆盖），再按排序顺序补满；
+  命名 `<国家代码>住宅-<序号>`（家宽节点，如 `JP住宅-1`、`KR住宅-1`）/
+  `<国家代码>机房-<序号>`（`public-vpn` 前缀的机房节点，如 `JP机房-1`）；
+  国家代码 = `CountryShort` 大写后只留 `[A-Z0-9]`，为空则 `XX`；序号按「国家代码 + 类别」在最终选点顺序里从 1 递增。
+- **节点字段**：`type: openvpn`、`server`、`port`、`proto: tcp`、`dev: tun`（缺省）、`cipher`、`data-ciphers`
+  （flow 列表）、`auth`、`ca`、`cert`、`key`、可选的 `tls-auth` / `tls-crypt` / `tls-crypt-v2`（三者互斥，按
+  `tls-crypt-v2` > `tls-crypt` > `tls-auth` 只输出一个）、`key-direction`、`comp-lzo`（`no` 或缺省则不写）、
+  `ping` / `ping-restart`（缺省 10 / 60；若 `ping-restart <= ping` 则取 `ping*6`）、`handshake-timeout: 30`、
+  `udp: true`、以及固定指向「🚀 节点选择」的 `dialer-proxy`。字符串值一律双引号转义，PEM 的换行保留为 `\n`。
+- **缓存**：KV `vpngate:pool:v2` 存 `{at, nodes}`。有节点时 **3 小时**内直接用缓存；拉到 0 个有效节点或拉取失败时
+  写 `{at, nodes: []}` 做 **5 分钟**负缓存（避免每次拉订阅都打上游）。缓存内容损坏、节点字段不全
+  或节点名不是新格式（`JP住宅-1` / `JP机房-1`）时视为未命中（旧 key `vpngate:pool:v1` 不再读取）。
+- **降级**：拉取 / 解析 / KV 读写任何一步失败都不会让订阅失败——响应仍是 200 的正常 YAML，只是落地分组里只剩 `🚀 节点选择`。
+- **仅 YAML**：小火箭订阅分支不请求 VPN Gate，也不含落地节点。
+- **链路**：落地节点的 `dialer-proxy` 指向「🚀 节点选择」，所以选中某个落地节点后是
+  「🚀 节点选择（WARP 载体）→ VPN Gate OpenVPN 出口」两跳；「🏠 落地选择」保持默认首项 `🚀 节点选择` 时不套落地。
+- **限制（都是上游事实，不是配置问题）**：mihomo 的 openvpn 出站**只有 TCP**（UDP 中继一律不可用；节点块里的
+  `udp: true` 只是 mihomo outbound 的能力宣告，不代表能走 UDP）；**只支持 IPv4**（VPN Gate 只发 v4，订阅里
+  `ipv6: false`）；公共中继由志愿者提供，随时可能下线、限速或拒绝握手，列表本身也会几小时换一批，
+  所以不要把它当稳定专线；分类靠 `HostName` 先验（`public-vpn` 前缀判机房），不排除任何节点、只影响排序。
 
 ### 接口一览
 
@@ -252,6 +257,7 @@ token = md5(md5(ADMIN + host + UA) + String(Date.now()))   // 32 位小写 hex
 | `warp:masque:v1` | JSON | MASQUE 设备凭证（含私钥） |
 | `auth:subToken` | `{token, ts}` | 订阅 token |
 | `auth:fail:<IP>` | 失败次数 | 登录失败计数，TTL 600s |
+| `vpngate:pool:v2` | `{at, nodes}` | VPN Gate 落地节点池快照：有节点缓存 3 小时，失败 / 空结果负缓存 5 分钟（TTL 10800s / 300s） |
 
 ### 注册链路
 
@@ -275,27 +281,22 @@ token = md5(md5(ADMIN + host + UA) + String(Date.now()))   // 32 位小写 hex
 3. **管理页静态资源依赖 `ADMIN_RAW_BASE`**。仓库未公开或 raw 不可达时，只有内置的精简登录页可用，完整面板加载不出来
    （登录仍可用，接口可用 curl 调）。
 4. **订阅 token 没有过期时间**，只随「重置链接」变化；泄露后请立即重置。
-
-### 脚本化调用
-
-```bash
-BASE=https://example.workers.dev
-
-# 登录拿会话 key
-KEY=$(curl -sS -X POST "$BASE/api/login" \
-  -H 'content-type: application/json' \
-  -d '{"password":"你的ADMIN密码"}' | node -e 'process.stdin.on("data",d=>console.log(JSON.parse(d).key))')
-
-# 看状态
-curl -sS "$BASE/api/status"  -H "X-Auth-Key: $KEY"
-
-# 分阶段注册（先 wg 再 masque，无需传任何代理/入口参数）
-curl -sS -X POST "$BASE/api/reg" -H "X-Auth-Key: $KEY" -H 'content-type: application/json' \
-  -d '{"stage":"wg"}'
-
-# 拉订阅
-curl -sSL "$BASE/sub?token=<订阅 token>" -o warp.yaml
-```
+5. **VPN Gate 落地节点是公共中继，不保证可用**。中继由志愿者提供、列表几小时换一批，节点可能随时下线、
+   限速、端口不可达或握手被拒（`AUTH_FAILED`）。拉不到列表时落地分组里只剩 `🚀 节点选择`，订阅照常可用；
+   分组默认首项就是 `🚀 节点选择`（不套落地），所以不选落地节点时完全不受影响。
+6. **落地端点只支持 TCP，且只支持 IPv4**。mihomo 的 openvpn 出站只有 TCP 拨号路径，UDP 中继不会入池；
+   VPN Gate 只发 IPv4 地址，订阅里 `ipv6: false`。
+7. **家宽 / 机房只是按 `HostName` 做的离线先验**：`HostName` 以 `public-vpn` 开头判为机房（排序靠后），
+   其余按家宽（排序靠前）。没有做 IP 画像交叉验证，也不排除机房节点，只影响排序。
+8. **落地节点依赖 VPN Gate 公共 API**（`www.vpngate.net`），它的可用性、限流与字段变更不受本项目控制；
+   请求超时 6 秒，失败会做 5 分钟负缓存，避免每次拉订阅都卡在超时上。
+9. **FlClash 0.9.6+（Concord 内核）暂不兼容落地节点**。VPN Gate 发的是 **X.509 v1** 客户端证书，
+   Concord 的 TLS 路径会报 `UnsupportedCertVersion` 并把全部落地节点 set aside，
+   表现就是落地分组里只剩 `🚀 节点选择`——这属于内核兼容性问题，**不是订阅本身有问题**
+   （同一份配置用 mihomo v1.19.35 `-t` 校验通过，122 个节点全部被接受）。
+   在 Concord 修复前请用 mihomo 内核客户端（Clash Verge Rev / Clash Party / FlClash ≤ 0.9.5）。
+   另外内核最低版本要求为 **v1.19.25**（`type: openvpn` 自该版本引入，低版本会拒绝整份配置），
+   建议 **≥ v1.19.29**。
 
 </details>
 
