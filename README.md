@@ -4,9 +4,7 @@
 
 ---
 
-## 💡 快速部署
-
-### 🚀 一键部署
+## 1. 🚀 一键部署
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/CMToolbox/Warp.yaml)
 
@@ -20,7 +18,9 @@
 3. 访问后台：
    - 访问 `https://warp-yaml.<你的子域>.workers.dev` 输入管理员密码即可登录后台。
 
-### ⚙️ 手动部署
+---
+
+## 2. ⚙️ 手动部署
 
 1. 部署 CF Worker：
    - 在 CF Worker 控制台中创建一个新的 Worker。
@@ -55,8 +55,6 @@
 1. 注册 WireGuard 凭证
 2. 注册 MASQUE 凭证
 
-注册请求通过项目配置的注册入口发出：每次随机选择入口顺序，某个入口不成功就自动切到下一个，
-入口内部再按版本降级链依次重试。通常 10–40 秒，期间别关页面。跑完显示「初始化完成」，两类凭证变成「已就绪」，订阅链接也同时生效。
 
 ### 3. 复制订阅链接
 
@@ -76,15 +74,6 @@
 客户端 → 🏠 落地选择（选 JP住宅-1）→ 🚀 节点选择（WARP 载体）→ 目标站点
 ```
 
-### 5. 日常维护
-
-| 想做的事 | 怎么做 |
-| --- | --- |
-| 刷新凭证（额度/注册信息） | 「WARP 凭证」→ **重新初始化**（会重新注册并覆盖现有凭证，客户端重新拉一次订阅即可） |
-| 作废旧订阅链接 | 「订阅分发」→ 危险区 **重置链接** → 旧链接立即失效，复制新链接重新导入 |
-| 看发生了什么 | 页面底部「运行日志」，保留最近 300 条，可一键复制 |
-| 退出登录 | 右上角「退出」 |
-
 ### ❓ 常见问题
 
 - **提示「注册服务暂时不可用，请稍后重试」**：上游注册服务偶发不可用或被限流（`error code: 1015`），
@@ -103,7 +92,6 @@
 | --- | --- | --- | --- |
 | `ADMIN` | ✅ **必填**（机密 / Secret） | — | 管理员密码，一切鉴权的根基。没配时所有 `/api/*` 返回 `503 未配置 ADMIN`。请用强密码，**不要**写进 `wrangler.toml` |
 | `KV` | ✅ **必需**（KV 绑定） | — | KV 命名空间，**变量名必须叫 `KV`**。存凭证与订阅 token。没绑时 `/api/*` 返回 `500 未绑定 KV 命名空间`，`/sub` 直接 404 |
-| `ADMIN_RAW_BASE` | 可选 | `https://raw.githubusercontent.com/CMToolbox/Warp.yaml/refs/heads/main/admin` | 管理面板静态资源（html/css/js）的来源地址。**建议改成你自己的仓库** `https://raw.githubusercontent.com/<你的用户名>/<仓库名>/refs/heads/main/admin`，别长期依赖别人的仓库 |
 
 ---
 
@@ -306,6 +294,8 @@ token = md5(md5(ADMIN + host + UA) + String(Date.now()))   // 32 位小写 hex
    在 Concord 修复前请用 mihomo 内核客户端（Clash Verge Rev / Clash Party / FlClash ≤ 0.9.5）。
    另外内核最低版本要求为 **v1.19.25**（`type: openvpn` 自该版本引入，低版本会拒绝整份配置），
    建议 **≥ v1.19.29**。
+
+</details>
 
 ---
 
