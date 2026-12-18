@@ -864,12 +864,15 @@ const CFG = {
     masquePort: 443,
     enableIpv6: false,
     // AWG 混淆参数（jc/jmin/jmax/i1）不写死全局值：见 awgObfsOption()，按设备私钥 + 端点派生。
-    // 端点配置：**按协议区分 IP 与端口，生成时交叉展开（笛卡尔积：IP 外层、端口内层）**。
+    // 端点配置：**按协议区分 IP 与端口，默认交叉展开（笛卡尔积：IP 外层、端口内层）**。
     // 即 每个 IP × 每个端口 = 一个节点，序号按协议各自从 1 递增；MASQUE_H2 与 MASQUE_H3 共用
     // 下方 MASQUE 配置（也可为某协议单独写同名键覆盖）。实际节点数由下方配置展开决定。
-    // 写法：ips 是 IP 字符串数组，ports 是端口数组（数字或字符串均可）；端口一律由 ports 决定
-    // （ips 里误写成 "ip:端口" 时只取 ip 部分）。ips 的条目既可以是普通 IP / 域名 / IPv6 字面量，
-    // 也可以是严格 IPv4 CIDR（如 "162.159.192.0/24"）：CIDR 条目**每次生成订阅时在该网段内随机取
+    // 写法：ips 是端点条目数组（字符串，或 {ip, port} 对象），ports 是端口数组（数字或字符串均可）。
+    // **自带端口的 ips 条目**（如 "engage.cloudflareclient.com:4500"、"211.47.66.131:50044"、
+    // "[2001:db8::1]:4500"，或 {ip, port} 对象）**只生成 1 个节点（就用该条目预设的端口）**，
+    // 不再与下方 ports 列表交叉展开；不带端口（或端口非法，如 "host:abc"、"host:70000"、"host:"）
+    // 的条目仍与 ports 列表交叉展开（端口一律以 ports 为准）。ips 的条目既可以是普通 IP / 域名 /
+    // IPv6 字面量，也可以是严格 IPv4 CIDR（如 "162.159.192.0/24"）：CIDR 条目**每次生成订阅时在该网段内随机取
     // 一个主机地址**（prefix ≤ 30 排除网络地址与广播地址；/31、/32 不过滤，/32 即该地址本身），
     // 每个 CIDR 条目仍只算 1 个 IP，展开顺序不变；非法 CIDR（如 "999.1.1.1/24"、"1.2.3.4/33"）
     // 回退该协议缺省 IP，不会把带 "/" 的原始串写进节点。缺配置 / 缺 ips 回退该协议缺省 IP，缺 ports
@@ -960,7 +963,8 @@ const MIHOMO_TEMPLATE = `
 #
 # 节点与分组约定（内置端点来自 _worker.js 的 CFG.endpoints；生成订阅时可由 ADMIN_RAW_BASE 的
 #   ips.json 同名协议块实时覆盖，拉取失败 / 结构非法一律回退内置 CFG.endpoints）：
-#   端点按协议区分 IP 与端口并交叉展开（IP 外层、端口内层），序号按协议各自从 1 递增
+#   端点按协议区分 IP 与端口并交叉展开（IP 外层、端口内层；ips 里自带合法端口的条目
+#   只生成 1 个该端口节点、不与 ports 交叉），序号按协议各自从 1 递增
 #   节点名格式：协议-序号（不含端点，端点见各节点 server/port 字段）
 #   例：AmneziaWG-1 / MASQUE_H2-1 / MASQUE_H3-1（同协议内序号各自从 1 递增）
 #   协议固定三种：AmneziaWG、MASQUE_H2、MASQUE_H3（改标签见 PROTOCOL_* 常量）
@@ -1254,6 +1258,9 @@ function normalizePort(value) {
  *   - 端口缺失 / 非法（非整数、越界、非数字）→ 用 defaultPort
  *   - ip 缺失 / 非法（空串、含空白）→ ip 用 fallback.ip（显式给过合法端口时保留该端口）
  *
+ * 注意：本函数无法区分「端口是显式写的」还是「回退到 defaultPort 的」。
+ * 需要判断 ips 条目是否自带端口时用 explicitPortOf（返回 0 表示没有合法显式端口）。
+ *
  * @param {string|{ip?: string, port?: number|string}|null|undefined} endpoint 端点原值
  * @param {number} defaultPort 端点没写端口时使用的端口
  * @param {{ip: string, port: number}} fallback 端点为空/非法时的兜底端点
@@ -1294,6 +1301,38 @@ function parseEndpoint(endpoint, defaultPort, fallback) {
     const port = normalizePort(portRaw) || normalizePort(defaultPort) || fallback.port;
     if (!ip || /\s/.test(ip)) return { ip: fallback.ip, port };
     return { ip, port };
+}
+
+/**
+ * 取 endpoints 配置里单条 ips 条目**自带的显式端口**（归一化为 1..65535；没有 / 非法返回 0）。
+ *
+ * 与 parseEndpoint 的拆分规则严格一致，但**不套缺省端口**，因此能区分「条目显式带了端口」
+ * 与「端口只是回退出来的」：
+ *   - 字符串：trim 后为空 → 0；`[ipv6]:port` → 取冒号后的端口并 normalizePort；
+ *     恰好一个冒号且不在首位（`first === last && first > 0`）才是 `ip:port`，同样 normalizePort；
+ *     无冒号 / 多个冒号（裸 IPv6）/ 冒号在首位（缺 ip，如 ":443"）→ 0；
+ *   - 对象 `{ip, port}`（与 parseEndpoint 的对象支持保持一致）→ `normalizePort(entry.port)`；
+ *   - 其它类型 → 0。
+ *
+ * 端口部分非法（"host:abc"、"host:70000"、"host:"、空白等）一律返回 0，调用方按
+ * 「没有显式端口」处理（仍与 ports 列表交叉展开）。
+ *
+ * @param {unknown} entry ips 条目原值（字符串 / 对象 / 其它）
+ * @returns {number} 合法显式端口（1..65535），或 0 表示「没有合法显式端口」
+ */
+function explicitPortOf(entry) {
+    if (typeof entry === "string") {
+        const text = entry.trim();
+        if (!text) return 0;
+        const bracketed = /^\[([^\]]+)\](?::([^:]*))?$/.exec(text);
+        if (bracketed) return normalizePort(bracketed[2]);
+        const first = text.indexOf(":");
+        const last = text.lastIndexOf(":");
+        if (first === -1 || first !== last || first <= 0) return 0;
+        return normalizePort(text.slice(first + 1));
+    }
+    if (entry && typeof entry === "object") return normalizePort(entry.port);
+    return 0;
 }
 
 /**
@@ -1498,16 +1537,28 @@ function randomIpFromCidr(text) {
 }
 
 /**
- * 把某协议的端点配置交叉展开成节点端点列表（**IP 外层、端口内层**的笛卡尔积）。
+ * 把某协议的端点配置展开成节点端点列表（默认 **IP 外层、端口内层** 的笛卡尔积）。
+ *
+ * 两种 ips 条目形态：
+ *   - **自带合法端口**（"engage.cloudflareclient.com:4500"、"211.47.66.131:50044"、
+ *     "[2001:db8::1]:4500"、{ip, port} 等，端口由 explicitPortOf 判定）→ **只生成 1 个节点**，
+ *     端口就用该条目预设的端口，**不再与 ports 列表交叉展开**；
+ *   - **不带端口 / 端口非法**（普通 IP、域名、裸 IPv6、IPv4 CIDR、"host:abc"、"host:70000"、"host:"）→
+ *     与下方 ports 列表交叉展开（端口一律以 ports 为准，端口部分由 parseEndpoint 丢弃）。
  *
  * ips 条目支持：普通 IP / 域名 / IPv6 字面量（原样保留），以及严格 IPv4 CIDR
  * （如 "162.159.192.0/24"：每次生成订阅时在网段内随机取一个主机地址，prefix ≤ 30 排除
  * 网络地址与广播地址，/31、/32 不过滤；每个 CIDR 条目仍只产生 1 个 IP）。
+ * CIDR 条目也可以带显式端口（如 "162.159.192.0/24:4500"）：随机得到的 IP + 固定 4500 单节点
+ * （parseEndpoint 会先把 `:4500` 拆掉，不会把端口混进 CIDR 解析）。
  *
  * 稳健性：配置缺失 / ips 为空 → 回退该协议缺省 IP；ports 为空 → 回退该协议缺省端口；
  * 非法 CIDR → 回退该协议缺省 IP（不把带 "/" 的原始串写进节点）；
  * 每个组合都过一遍 parseEndpoint，非法 ip / 端口按协议缺省值回退。
  * 因此无论配置怎么缺，都会至少返回 1 个端点（该协议的缺省单端点）。
+ *
+ * 条目顺序即输出顺序（生成proxies / 生成Shadowrocket链接按返回数组顺序编号，两条路径节点数一致）。
+ * 节点数统计见 统计节点数：两者共用 explicitPortOf / endpointNodeCount 判定，不会漂移。
  *
  * @param {string} protocol 协议标签（PROTOCOL_*）
  * @param {object|null} masque 设备记录（其 serverV4 参与 MASQUE 缺省 IP）
@@ -1524,12 +1575,18 @@ function expandEndpoints(protocol, masque, endpoints = CFG.endpoints) {
 
     const endpointsList = [];
     for (const ip of ips) {
-        // ip 条目本身也过一遍 parseEndpoint：误写成 "ip:端口" 时只取 ip 部分，端口一律以 ports 为准
+        // 条目自带合法端口 → 只出 1 个该端口节点（忽略 ports 列表）；否则与全部 ports 交叉
+        const presetPort = explicitPortOf(ip);
+        // ip 部分也过一遍 parseEndpoint：带端口写法会先拆掉端口（如 CIDR:port / 域名:port）
         const ipOnly = parseEndpoint(ip, fallback.port, fallback).ip;
         // 含 "/" 的条目按 IPv4 CIDR 随机取一个主机地址；非法 CIDR 回退该协议缺省 IP
         const resolvedIp = ipOnly.includes("/")
             ? (randomIpFromCidr(ipOnly) || fallback.ip)
             : ipOnly;
+        if (presetPort > 0) {
+            endpointsList.push(parseEndpoint({ ip: resolvedIp, port: presetPort }, fallback.port, fallback));
+            continue;
+        }
         for (const port of ports) {
             endpointsList.push(parseEndpoint({ ip: resolvedIp, port }, fallback.port, fallback));
         }
@@ -1538,12 +1595,24 @@ function expandEndpoints(protocol, masque, endpoints = CFG.endpoints) {
 }
 
 /**
+ * 单条 ips 条目在该协议下会生成多少个节点（expandEndpoints 与 统计节点数 共用的唯一判定）。
+ * 自带合法显式端口 → 1（不与 ports 交叉）；否则 → ports 数量（调用方保证 ≥ 1）。
+ * @param {unknown} entry ips 条目原值
+ * @param {number} portCount 该协议生效的端口个数（ports 为空时调用方按 1 传入）
+ * @returns {number} 该条目贡献的节点数
+ */
+function endpointNodeCount(entry, portCount) {
+    return explicitPortOf(entry) > 0 ? 1 : portCount;
+}
+
+/**
  * 统计某份端点配置下各协议的节点数，产出公开统计接口（/stats）的 JSON 数据。
  *
- * 计数规则与 expandEndpoints 的展开规则保持一致（同一份 endpointConfig 解析结果）：
- * 配置块缺失 / ips 为空 → 按 1 个 IP 计；ports 为空 → 按 1 个端口计；两者相乘即该协议节点数。
+ * 计数规则与 expandEndpoints 的展开规则完全一致（同一份 endpointConfig 解析结果 + 同一个
+ * endpointNodeCount 判定）：配置块缺失 / ips 为空 → 按 1 个（无显式端口的）IP 计；
+ * ports 为空 → 按 1 个端口计；逐 ips 条目求和：自带合法显式端口的条目计 1，其余计 ports 数量。
  * 字段名直接用协议原名（PROTOCOL_ORDER：AmneziaWG / MASQUE_H2 / MASQUE_H3），键顺序与协议顺序一致，
- * 末尾 `total` 为各协议节点数之和。返回形如
+ * 末尾 `total` 为各协议节点数之和。默认内置配置返回形如
  * `{ ok: true, AmneziaWG: 42, MASQUE_H2: 28, MASQUE_H3: 28, total: 98 }`。
  *
  * @param {object} [endpoints] 端点配置（缺省用内置 CFG.endpoints；可为在线拉取后的合并结果）
@@ -1554,9 +1623,14 @@ function 统计节点数(endpoints = CFG.endpoints) {
     let total = 0;
     for (const protocol of PROTOCOL_ORDER) {
         const config = endpointConfig(protocol, endpoints);
-        const ips = config && Array.isArray(config.ips) && config.ips.length ? config.ips.length : 1;
-        const ports = config && Array.isArray(config.ports) && config.ports.length ? config.ports.length : 1;
-        const count = ips * ports;
+        const rawIps = config && Array.isArray(config.ips) ? config.ips : [];
+        const rawPorts = config && Array.isArray(config.ports) ? config.ports : [];
+        // 与 expandEndpoints 的取值一致：ips 为空视为 1 个缺省 IP 条目（无显式端口，此处用 null 占位），
+        // ports 为空视为 1 个缺省端口
+        const entries = rawIps.length ? rawIps : [null];
+        const portCount = rawPorts.length ? rawPorts.length : 1;
+        let count = 0;
+        for (const entry of entries) count += endpointNodeCount(entry, portCount);
         counts[protocol] = count;
         total += count;
     }
@@ -1790,7 +1864,7 @@ function renderProxy(protocol, wg, masque, endpoint, name) {
 }
 
 /**
- * 生成全部节点（按端点配置交叉展开：IP 外层、端口内层）与平铺的节点名列表。
+ * 生成全部节点（按端点配置展开：默认 IP 外层、端口内层；自带合法端口的 ips 条目只出 1 个节点）与平铺的节点名列表。
  *
  * 端点配置默认取内置 CFG.endpoints，也可由调用方传入在线解析的 endpoints 参数
  * （内置 + 远程 ips.json 合并结果）。
