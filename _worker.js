@@ -27,6 +27,8 @@
  *   GET  /api/keys            导出完整凭证（含私钥，仅管理员）
  *   GET  /sub?token=...       订阅配置（按 UA 分流：UA 含 shadowrocket 返回小火箭订阅，
  *                             其余返回 mihomo YAML；YAML 会附带 VPN Gate OpenVPN 落地节点，见第 8.2 节）
+ *   GET  /stats               公开统计（免鉴权、不读 KV；别名 /api/stats）：实时拉取 admin/ips.json 后
+ *                             输出 JSON `{"ok":true,"AmneziaWG":n,"MASQUE_H2":n,"MASQUE_H3":n,"total":n}`（详见 handleStats）
  *   GET  /admin               301 -> /admin/
  *   GET  /admin/*             反代管理页静态资源
  * ========================================================================== */
@@ -862,12 +864,15 @@ const CFG = {
     masquePort: 443,
     enableIpv6: false,
     // AWG 混淆参数（jc/jmin/jmax/i1）不写死全局值：见 awgObfsOption()，按设备私钥 + 端点派生。
-    // 端点配置：**按协议区分 IP 与端口，生成时交叉展开（笛卡尔积：IP 外层、端口内层）**。
+    // 端点配置：**按协议区分 IP 与端口，默认交叉展开（笛卡尔积：IP 外层、端口内层）**。
     // 即 每个 IP × 每个端口 = 一个节点，序号按协议各自从 1 递增；MASQUE_H2 与 MASQUE_H3 共用
     // 下方 MASQUE 配置（也可为某协议单独写同名键覆盖）。实际节点数由下方配置展开决定。
-    // 写法：ips 是 IP 字符串数组，ports 是端口数组（数字或字符串均可）；端口一律由 ports 决定
-    // （ips 里误写成 "ip:端口" 时只取 ip 部分）。ips 的条目既可以是普通 IP / 域名 / IPv6 字面量，
-    // 也可以是严格 IPv4 CIDR（如 "162.159.192.0/24"）：CIDR 条目**每次生成订阅时在该网段内随机取
+    // 写法：ips 是端点条目数组（字符串，或 {ip, port} 对象），ports 是端口数组（数字或字符串均可）。
+    // **自带端口的 ips 条目**（如 "engage.cloudflareclient.com:4500"、"211.47.66.131:50044"、
+    // "[2001:db8::1]:4500"，或 {ip, port} 对象）**只生成 1 个节点（就用该条目预设的端口）**，
+    // 不再与下方 ports 列表交叉展开；不带端口（或端口非法，如 "host:abc"、"host:70000"、"host:"）
+    // 的条目仍与 ports 列表交叉展开（端口一律以 ports 为准）。ips 的条目既可以是普通 IP / 域名 /
+    // IPv6 字面量，也可以是严格 IPv4 CIDR（如 "162.159.192.0/24"）：CIDR 条目**每次生成订阅时在该网段内随机取
     // 一个主机地址**（prefix ≤ 30 排除网络地址与广播地址；/31、/32 不过滤，/32 即该地址本身），
     // 每个 CIDR 条目仍只算 1 个 IP，展开顺序不变；非法 CIDR（如 "999.1.1.1/24"、"1.2.3.4/33"）
     // 回退该协议缺省 IP，不会把带 "/" 的原始串写进节点。缺配置 / 缺 ips 回退该协议缺省 IP，缺 ports
@@ -932,6 +937,19 @@ const IPV4_PREFIX_MAX = 32;
 /** 32 位无符号整数空间大小（2^32），用于拒绝采样换算。 */
 const UINT32_SPACE = 4294967296;
 
+/* ---- 在线端点配置（admin/ips.json，与 CFG.endpoints 同结构） ---- */
+
+/**
+ * 上游端点配置文件名：生成订阅时实时拉取 `${rawBase(env)}/ips.json`，
+ * 与 `CFG.endpoints` 同结构（`{"AmneziaWG":{"ips":[...],"ports":[...]},"MASQUE":{...}}`）。
+ * 拉取失败 / 结构非法一律回退内置 `CFG.endpoints`，不影响订阅生成。
+ */
+const IPS_JSON_FILE = "ips.json";
+/** 拉取上游端点配置的超时（毫秒），超时按失败处理（回退内置配置）。 */
+const IPS_JSON_TIMEOUT_MS = 3000;
+/** 上游端点配置 key 的合法形态：字母/数字开头，只含字母数字与 `_` `-`（挡住 `__proto__` 这类键）。 */
+const IPS_JSON_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
 // mihomo 订阅模板：直接编辑下方 YAML 即可
 //（__PROXIES__ / __NODE_NAMES__ / __VPNGATE_PROXIES__ / __LANDING_PROXIES__
 //  由 renderMihomoConfig 按行替换，注释行不参与替换）。
@@ -943,8 +961,10 @@ const MIHOMO_TEMPLATE = `
 #   本文件是「模板」，不是可直接使用的成品配置。生成器（_worker.js）读取本文件，
 #   完成占位符替换后输出最终订阅 YAML。分区顺序 = 最终输出字段顺序，请勿随意重排。
 #
-# 节点与分组约定（端点来自 _worker.js 的 CFG.endpoints，改端点只改那里）：
-#   端点按协议区分 IP 与端口并交叉展开（IP 外层、端口内层），序号按协议各自从 1 递增
+# 节点与分组约定（内置端点来自 _worker.js 的 CFG.endpoints；生成订阅时可由 ADMIN_RAW_BASE 的
+#   ips.json 同名协议块实时覆盖，拉取失败 / 结构非法一律回退内置 CFG.endpoints）：
+#   端点按协议区分 IP 与端口并交叉展开（IP 外层、端口内层；ips 里自带合法端口的条目
+#   只生成 1 个该端口节点、不与 ports 交叉），序号按协议各自从 1 递增
 #   节点名格式：协议-序号（不含端点，端点见各节点 server/port 字段）
 #   例：AmneziaWG-1 / MASQUE_H2-1 / MASQUE_H3-1（同协议内序号各自从 1 递增）
 #   协议固定三种：AmneziaWG、MASQUE_H2、MASQUE_H3（改标签见 PROTOCOL_* 常量）
@@ -1215,11 +1235,15 @@ const withMask = (addr, mask) => (!addr ? "" : addr.includes("/") ? addr : addr 
 
 /**
  * 端口归一化：只接受 1..65535 的整数（字符串数字亦可），其余一律返回 0。
- * @param {unknown} value 端口原值（number / string / undefined）
+ *
+ * 类型守卫：只处理 number 与 string，其余类型（null / undefined / 对象 / 数组 / 布尔等）直接返回 0。
+ * 这样即使上游 JSON 的端口条目是不可字符串化的对象（如 `{"toString":null}`，`String()` 会抛 TypeError），
+ * 也只按「无效端口」处理并回退缺省端口，不会让订阅生成失败（/sub 仍 200）。
+ * @param {unknown} value 端口原值（number / string / 其它非法类型）
  * @returns {number} 合法端口，或 0 表示「无效」
  */
 function normalizePort(value) {
-    if (value === null || value === undefined || value === "") return 0;
+    if (typeof value !== "number" && typeof value !== "string") return 0;
     const text = String(value).trim();
     if (!/^\d{1,5}$/.test(text)) return 0;
     const port = Number(text);
@@ -1233,6 +1257,9 @@ function normalizePort(value) {
  * 回退规则（稳健性）：
  *   - 端口缺失 / 非法（非整数、越界、非数字）→ 用 defaultPort
  *   - ip 缺失 / 非法（空串、含空白）→ ip 用 fallback.ip（显式给过合法端口时保留该端口）
+ *
+ * 注意：本函数无法区分「端口是显式写的」还是「回退到 defaultPort 的」。
+ * 需要判断 ips 条目是否自带端口时用 explicitPortOf（返回 0 表示没有合法显式端口）。
  *
  * @param {string|{ip?: string, port?: number|string}|null|undefined} endpoint 端点原值
  * @param {number} defaultPort 端点没写端口时使用的端口
@@ -1277,6 +1304,38 @@ function parseEndpoint(endpoint, defaultPort, fallback) {
 }
 
 /**
+ * 取 endpoints 配置里单条 ips 条目**自带的显式端口**（归一化为 1..65535；没有 / 非法返回 0）。
+ *
+ * 与 parseEndpoint 的拆分规则严格一致，但**不套缺省端口**，因此能区分「条目显式带了端口」
+ * 与「端口只是回退出来的」：
+ *   - 字符串：trim 后为空 → 0；`[ipv6]:port` → 取冒号后的端口并 normalizePort；
+ *     恰好一个冒号且不在首位（`first === last && first > 0`）才是 `ip:port`，同样 normalizePort；
+ *     无冒号 / 多个冒号（裸 IPv6）/ 冒号在首位（缺 ip，如 ":443"）→ 0；
+ *   - 对象 `{ip, port}`（与 parseEndpoint 的对象支持保持一致）→ `normalizePort(entry.port)`；
+ *   - 其它类型 → 0。
+ *
+ * 端口部分非法（"host:abc"、"host:70000"、"host:"、空白等）一律返回 0，调用方按
+ * 「没有显式端口」处理（仍与 ports 列表交叉展开）。
+ *
+ * @param {unknown} entry ips 条目原值（字符串 / 对象 / 其它）
+ * @returns {number} 合法显式端口（1..65535），或 0 表示「没有合法显式端口」
+ */
+function explicitPortOf(entry) {
+    if (typeof entry === "string") {
+        const text = entry.trim();
+        if (!text) return 0;
+        const bracketed = /^\[([^\]]+)\](?::([^:]*))?$/.exec(text);
+        if (bracketed) return normalizePort(bracketed[2]);
+        const first = text.indexOf(":");
+        const last = text.lastIndexOf(":");
+        if (first === -1 || first !== last || first <= 0) return 0;
+        return normalizePort(text.slice(first + 1));
+    }
+    if (entry && typeof entry === "object") return normalizePort(entry.port);
+    return 0;
+}
+
+/**
  * 取某协议的缺省端点（端点参数为空或非法时的兜底）。
  * AmneziaWG 用 162.159.192.1:2408；MASQUE 用 dev.serverV4（缺则 162.159.198.2）:443。
  * @param {string} protocol 协议标签（PROTOCOL_*）
@@ -1292,15 +1351,99 @@ function defaultEndpoint(protocol, masque) {
 }
 
 /**
- * 取某协议的端点配置块（CFG.endpoints 里的 {ips, ports}）。
+ * 是否为普通对象（排除 null 与数组）——校验端点配置块用。
+ * @param {unknown} value 待判断的值
+ * @returns {boolean}
+ */
+function isPlainObject(value) {
+    return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * 从上游 ips.json 的解析结果里挑出合法端点配置块（「一个有效块都没有」返回 null）。
+ *
+ * 合法条件（逐 key 判定）：key 形态合法（`IPS_JSON_KEY_RE`）、配置块是普通对象、
+ * `ips` 是非空数组、`ports` 是非空数组。合法的块复制成 `{ips:[...], ports:[...]}`
+ * 进入结果集；非法的块整体跳过（该 key 保留内置回退）。
+ *
+ * @param {unknown} data `await res.json()` 的解析结果
+ * @returns {Record<string, {ips: unknown[], ports: unknown[]}>|null} 合法配置块集合，无有效块时 null
+ */
+function pickRemoteEndpoints(data) {
+    if (!isPlainObject(data)) return null;
+    const picked = {};
+    let count = 0;
+    for (const key of Object.keys(data)) {
+        if (!IPS_JSON_KEY_RE.test(key)) continue;
+        const block = data[key];
+        if (!isPlainObject(block)) continue;
+        if (!Array.isArray(block.ips) || block.ips.length === 0) continue;
+        if (!Array.isArray(block.ports) || block.ports.length === 0) continue;
+        picked[key] = { ips: block.ips.slice(), ports: block.ports.slice() };
+        count += 1;
+    }
+    return count ? picked : null;
+}
+
+/**
+ * 实时拉取上游端点配置 `${rawBase(env)}/ips.json`（3 秒超时，仅 2xx 视为成功）。
+ *
+ * 任何失败（网络异常 / 超时 / 非 2xx / 响应不是 JSON / 结构非法）都返回 null，
+ * 绝不抛错：调用方按「没有远程配置」回退内置 `CFG.endpoints`。
+ *
+ * 上游请求不设置固定的 User-Agent：只有调用方传来非空 `ua`（访问者请求的 User-Agent）时
+ * 才原样透传该头，`ua` 为空串时不设置 `User-Agent`（不伪造、不落回固定 UA）。
+ * @param {object} env Worker 环境（ADMIN_RAW_BASE 可选）
+ * @param {string} [ua] 访问者请求的 User-Agent（原样透传；空串表示不设置上游 UA 头）
+ * @returns {Promise<Record<string, {ips: unknown[], ports: unknown[]}>|null>} 合法远程配置块，或 null
+ */
+async function fetchRemoteEndpoints(env, ua = "") {
+    const headers = {};
+    if (typeof ua === "string" && ua) headers["User-Agent"] = ua;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+        try { controller.abort(); } catch { /* 忽略 */ }
+    }, IPS_JSON_TIMEOUT_MS);
+    try {
+        const res = await fetch(`${rawBase(env)}/${IPS_JSON_FILE}`, {
+            method: "GET",
+            headers,
+            signal: controller.signal,
+        });
+        if (!res || !res.ok) return null;
+        const data = await res.json();
+        return pickRemoteEndpoints(data);
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * 解析本次请求实际使用的端点配置：内置 `CFG.endpoints` 打底，上游 ips.json 的同名 key 覆盖。
+ *
+ * 浅合并语义：远程合法的 key 覆盖内置同名 key，远程缺失 / 非法的 key 保留内置回退。
+ * 返回新对象（不修改全局 `CFG.endpoints`），避免并发请求互相污染。
+ * @param {object} env Worker 环境
+ * @param {string} [ua] 访问者请求的 User-Agent（原样透传给上游；空串则上游请求不设置 UA 头）
+ * @returns {Promise<object>} 本次请求使用的端点配置（永不为 null）
+ */
+async function resolveEndpoints(env, ua = "") {
+    const base = isPlainObject(CFG.endpoints) ? CFG.endpoints : {};
+    const remote = await fetchRemoteEndpoints(env, ua);
+    return { ...base, ...(remote || {}) };
+}
+
+/**
+ * 取某协议的端点配置块（默认取 `CFG.endpoints` 里的 `{ips, ports}`）。
  * 查找顺序：先按协议名取（如 MASQUE_H2 可单独覆盖），MASQUE 系列再落到共用的 MASQUE 键。
  * @param {string} protocol 协议标签（PROTOCOL_*）
+ * @param {object} [endpoints] 端点配置（缺省用内置 CFG.endpoints；可为在线拉取的合并结果）
  * @returns {{ips?: unknown[], ports?: unknown[]}|null} 端点配置块，缺失时 null
  */
-function endpointConfig(protocol) {
-    const all = CFG.endpoints && typeof CFG.endpoints === "object" && !Array.isArray(CFG.endpoints)
-        ? CFG.endpoints
-        : {};
+function endpointConfig(protocol, endpoints = CFG.endpoints) {
+    const all = isPlainObject(endpoints) ? endpoints : {};
     const own = all[protocol];
     if (own && typeof own === "object") return own;
     if (protocol === PROTOCOL_AWG) return null;
@@ -1394,42 +1537,104 @@ function randomIpFromCidr(text) {
 }
 
 /**
- * 把某协议的端点配置交叉展开成节点端点列表（**IP 外层、端口内层**的笛卡尔积）。
+ * 把某协议的端点配置展开成节点端点列表（默认 **IP 外层、端口内层** 的笛卡尔积）。
+ *
+ * 两种 ips 条目形态：
+ *   - **自带合法端口**（"engage.cloudflareclient.com:4500"、"211.47.66.131:50044"、
+ *     "[2001:db8::1]:4500"、{ip, port} 等，端口由 explicitPortOf 判定）→ **只生成 1 个节点**，
+ *     端口就用该条目预设的端口，**不再与 ports 列表交叉展开**；
+ *   - **不带端口 / 端口非法**（普通 IP、域名、裸 IPv6、IPv4 CIDR、"host:abc"、"host:70000"、"host:"）→
+ *     与下方 ports 列表交叉展开（端口一律以 ports 为准，端口部分由 parseEndpoint 丢弃）。
  *
  * ips 条目支持：普通 IP / 域名 / IPv6 字面量（原样保留），以及严格 IPv4 CIDR
  * （如 "162.159.192.0/24"：每次生成订阅时在网段内随机取一个主机地址，prefix ≤ 30 排除
  * 网络地址与广播地址，/31、/32 不过滤；每个 CIDR 条目仍只产生 1 个 IP）。
+ * CIDR 条目也可以带显式端口（如 "162.159.192.0/24:4500"）：随机得到的 IP + 固定 4500 单节点
+ * （parseEndpoint 会先把 `:4500` 拆掉，不会把端口混进 CIDR 解析）。
  *
  * 稳健性：配置缺失 / ips 为空 → 回退该协议缺省 IP；ports 为空 → 回退该协议缺省端口；
  * 非法 CIDR → 回退该协议缺省 IP（不把带 "/" 的原始串写进节点）；
  * 每个组合都过一遍 parseEndpoint，非法 ip / 端口按协议缺省值回退。
  * 因此无论配置怎么缺，都会至少返回 1 个端点（该协议的缺省单端点）。
  *
+ * 条目顺序即输出顺序（生成proxies / 生成Shadowrocket链接按返回数组顺序编号，两条路径节点数一致）。
+ * 节点数统计见 统计节点数：两者共用 explicitPortOf / endpointNodeCount 判定，不会漂移。
+ *
  * @param {string} protocol 协议标签（PROTOCOL_*）
  * @param {object|null} masque 设备记录（其 serverV4 参与 MASQUE 缺省 IP）
+ * @param {object} [endpoints] 端点配置（缺省用内置 CFG.endpoints；可为在线拉取后的合并结果）
  * @returns {Array<{ip: string, port: number}>} 展开后的端点列表，长度 ≥ 1
  */
-function expandEndpoints(protocol, masque) {
+function expandEndpoints(protocol, masque, endpoints = CFG.endpoints) {
     const fallback = defaultEndpoint(protocol, masque);
-    const config = endpointConfig(protocol);
+    const config = endpointConfig(protocol, endpoints);
     const rawIps = config && Array.isArray(config.ips) ? config.ips : [];
     const rawPorts = config && Array.isArray(config.ports) ? config.ports : [];
     const ips = rawIps.length ? rawIps : [fallback.ip];
     const ports = rawPorts.length ? rawPorts : [fallback.port];
 
-    const endpoints = [];
+    const endpointsList = [];
     for (const ip of ips) {
-        // ip 条目本身也过一遍 parseEndpoint：误写成 "ip:端口" 时只取 ip 部分，端口一律以 ports 为准
+        // 条目自带合法端口 → 只出 1 个该端口节点（忽略 ports 列表）；否则与全部 ports 交叉
+        const presetPort = explicitPortOf(ip);
+        // ip 部分也过一遍 parseEndpoint：带端口写法会先拆掉端口（如 CIDR:port / 域名:port）
         const ipOnly = parseEndpoint(ip, fallback.port, fallback).ip;
         // 含 "/" 的条目按 IPv4 CIDR 随机取一个主机地址；非法 CIDR 回退该协议缺省 IP
         const resolvedIp = ipOnly.includes("/")
             ? (randomIpFromCidr(ipOnly) || fallback.ip)
             : ipOnly;
+        if (presetPort > 0) {
+            endpointsList.push(parseEndpoint({ ip: resolvedIp, port: presetPort }, fallback.port, fallback));
+            continue;
+        }
         for (const port of ports) {
-            endpoints.push(parseEndpoint({ ip: resolvedIp, port }, fallback.port, fallback));
+            endpointsList.push(parseEndpoint({ ip: resolvedIp, port }, fallback.port, fallback));
         }
     }
-    return endpoints;
+    return endpointsList;
+}
+
+/**
+ * 单条 ips 条目在该协议下会生成多少个节点（expandEndpoints 与 统计节点数 共用的唯一判定）。
+ * 自带合法显式端口 → 1（不与 ports 交叉）；否则 → ports 数量（调用方保证 ≥ 1）。
+ * @param {unknown} entry ips 条目原值
+ * @param {number} portCount 该协议生效的端口个数（ports 为空时调用方按 1 传入）
+ * @returns {number} 该条目贡献的节点数
+ */
+function endpointNodeCount(entry, portCount) {
+    return explicitPortOf(entry) > 0 ? 1 : portCount;
+}
+
+/**
+ * 统计某份端点配置下各协议的节点数，产出公开统计接口（/stats）的 JSON 数据。
+ *
+ * 计数规则与 expandEndpoints 的展开规则完全一致（同一份 endpointConfig 解析结果 + 同一个
+ * endpointNodeCount 判定）：配置块缺失 / ips 为空 → 按 1 个（无显式端口的）IP 计；
+ * ports 为空 → 按 1 个端口计；逐 ips 条目求和：自带合法显式端口的条目计 1，其余计 ports 数量。
+ * 字段名直接用协议原名（PROTOCOL_ORDER：AmneziaWG / MASQUE_H2 / MASQUE_H3），键顺序与协议顺序一致，
+ * 末尾 `total` 为各协议节点数之和。默认内置配置返回形如
+ * `{ ok: true, AmneziaWG: 42, MASQUE_H2: 28, MASQUE_H3: 28, total: 98 }`。
+ *
+ * @param {object} [endpoints] 端点配置（缺省用内置 CFG.endpoints；可为在线拉取后的合并结果）
+ * @returns {object} 统计对象（`ok` + 各协议节点数 + `total`）
+ */
+function 统计节点数(endpoints = CFG.endpoints) {
+    const counts = {};
+    let total = 0;
+    for (const protocol of PROTOCOL_ORDER) {
+        const config = endpointConfig(protocol, endpoints);
+        const rawIps = config && Array.isArray(config.ips) ? config.ips : [];
+        const rawPorts = config && Array.isArray(config.ports) ? config.ports : [];
+        // 与 expandEndpoints 的取值一致：ips 为空视为 1 个缺省 IP 条目（无显式端口，此处用 null 占位），
+        // ports 为空视为 1 个缺省端口
+        const entries = rawIps.length ? rawIps : [null];
+        const portCount = rawPorts.length ? rawPorts.length : 1;
+        let count = 0;
+        for (const entry of entries) count += endpointNodeCount(entry, portCount);
+        counts[protocol] = count;
+        total += count;
+    }
+    return { ok: true, ...counts, total };
 }
 
 /**
@@ -1659,9 +1864,11 @@ function renderProxy(protocol, wg, masque, endpoint, name) {
 }
 
 /**
- * 生成全部节点（按 CFG.endpoints 交叉展开：IP 外层、端口内层）与平铺的节点名列表。
+ * 生成全部节点（按端点配置展开：默认 IP 外层、端口内层；自带合法端口的 ips 条目只出 1 个节点）与平铺的节点名列表。
  *
- * 节点总数与分协议数量取决于 CFG.endpoints 的当前配置，不在注释里硬编码。
+ * 端点配置默认取内置 CFG.endpoints，也可由调用方传入在线解析的 endpoints 参数
+ * （内置 + 远程 ips.json 合并结果）。
+ * 节点总数与分协议数量取决于本次生效的端点配置，不在注释里硬编码。
  * 命名约定：`协议-序号`（序号按协议各自从 1 递增，节点名不含端点，端点见各节点 server/port），
  * 例：AmneziaWG-1 / MASQUE_H2-1 / MASQUE_H3-1。
  * 节点块顺序与节点名顺序一致：AmneziaWG → MASQUE_H2 → MASQUE_H3。
@@ -1669,17 +1876,18 @@ function renderProxy(protocol, wg, masque, endpoint, name) {
  *
  * @param {object} wg AmneziaWG 设备记录（KV warp:wg:v1）
  * @param {object} masque MASQUE 设备记录（KV warp:masque:v1）
+ * @param {object} [endpoints] 端点配置（缺省用内置 CFG.endpoints；可为在线拉取后的合并结果）
  * @returns {{proxies: string, nodeNames: string[]}}
  *          proxies 首字符为 "\n"；nodeNames 顺序与 proxies 中的节点顺序一致。
  */
-function 生成proxies(wg, masque) {
+function 生成proxies(wg, masque, endpoints = CFG.endpoints) {
     const used = new Set();
     const nodeNames = [];
     const blocks = [];
 
     for (const protocol of PROTOCOL_ORDER) {
         // 每协议独立展开（序号各自从 1 起）；配置缺失/为空时 expandEndpoints 回退该协议缺省单端点
-        expandEndpoints(protocol, masque).forEach((endpoint, index) => {
+        expandEndpoints(protocol, masque, endpoints).forEach((endpoint, index) => {
             const baseName = `${protocol}-${index + 1}`;
             const name = uniqueNodeName(used, baseName);
             nodeNames.push(name);
@@ -1777,7 +1985,7 @@ function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "",
 }
 
 /**
- * 生成最终订阅 YAML：按 CFG.endpoints 交叉展开生成全部 WARP 节点，填充策略组与节点名，
+ * 生成最终订阅 YAML：按端点配置交叉展开生成全部 WARP 节点，填充策略组与节点名，
  * 并把已选点的 VPN Gate OpenVPN 落地节点（带 name）拼进 proxies 与「🏠 落地选择」分组。
  * 节点块排版：WARP 块之间、落地节点块之间、以及最后一个 WARP 块与首个落地节点块之间，
  * 均以恰好 1 个空行分隔（空行对 YAML 合法，便于人眼分辨相邻节点块）。
@@ -1785,10 +1993,11 @@ function renderMihomoConfig(template, { proxies, nodeNames, vpnGateProxies = "",
  * @param {object} masque MASQUE 设备记录
  * @param {object[]} [vpnGateNodes] 已选点的 VPN Gate 节点数组（元素含 name 与渲染所需字段）；
  *        省略/空数组时「🏠 落地选择」只有 ["🚀 节点选择"]（不套落地），输出为 WARP 节点 + 3 个分组
+ * @param {object} [endpoints] 端点配置（缺省用内置 CFG.endpoints；可为在线拉取后的合并结果）
  * @returns {string} 可被 mihomo 直接加载的完整 YAML（确定性输出，无时间戳）
  */
-function 生成完整配置(wg, masque, vpnGateNodes = []) {
-    const { proxies, nodeNames } = 生成proxies(wg, masque);
+function 生成完整配置(wg, masque, vpnGateNodes = [], endpoints = CFG.endpoints) {
+    const { proxies, nodeNames } = 生成proxies(wg, masque, endpoints);
     const gate = Array.isArray(vpnGateNodes) ? vpnGateNodes : [];
     // 每个落地节点块自带前导 "\n"；用 "\n" 连接后相邻两块之间恰好是 1 个空行
     const vpnGateProxies = gate.map(renderVpnGateProxy).join("\n");
@@ -1949,14 +2158,15 @@ function shadowrocketMasqueLink(dev, endpoint, name, network) {
  *
  * @param {object} wg AmneziaWG 设备记录（KV warp:wg:v1）
  * @param {object} masque MASQUE 设备记录（KV warp:masque:v1）
+ * @param {object} [endpoints] 端点配置（缺省用内置 CFG.endpoints；可为在线拉取后的合并结果）
  * @returns {string[]} 链接数组，顺序与 mihomo 订阅里的节点顺序一致
  */
-function 生成Shadowrocket链接(wg, masque) {
+function 生成Shadowrocket链接(wg, masque, endpoints = CFG.endpoints) {
     const used = new Set();
     const links = [];
 
     for (const protocol of PROTOCOL_ORDER) {
-        expandEndpoints(protocol, masque).forEach((endpoint, index) => {
+        expandEndpoints(protocol, masque, endpoints).forEach((endpoint, index) => {
             const name = uniqueNodeName(used, `${protocol}-${index + 1}`);
             if (protocol === PROTOCOL_AWG) {
                 links.push(shadowrocketWgLink(wg, endpoint, name));
@@ -1975,10 +2185,11 @@ function 生成Shadowrocket链接(wg, masque) {
  * `sni` 每次请求各自随机，因此正文不逐字节可复算（无时间戳字段）。
  * @param {object} wg AmneziaWG 设备记录
  * @param {object} masque MASQUE 设备记录
+ * @param {object} [endpoints] 端点配置（缺省用内置 CFG.endpoints；可为在线拉取后的合并结果）
  * @returns {string} Base64 订阅正文（UTF-8 安全）
  */
-function 生成Shadowrocket订阅(wg, masque) {
-    const links = 生成Shadowrocket链接(wg, masque);
+function 生成Shadowrocket订阅(wg, masque, endpoints = CFG.endpoints) {
+    const links = 生成Shadowrocket链接(wg, masque, endpoints);
     if (!links.length) throw new Error("shadowrocket subscription is empty");
     return b64(te.encode(links.join("\n")));
 }
@@ -3065,13 +3276,19 @@ async function handleSub(env, url, ua) {
     let body = "";
     try {
         if (shadowrocket) {
-            // 小火箭订阅不含落地节点：不请求 VPN Gate（也就不会为它写 KV 缓存）
-            body = 生成Shadowrocket订阅(wg, masque);
+            // 小火箭订阅不含落地节点：不请求 VPN Gate（也就不会为它写 KV 缓存），
+            // 但同样实时拉一次 admin/ips.json 决定节点端点
+            const endpoints = await resolveEndpoints(env, ua);
+            body = 生成Shadowrocket订阅(wg, masque, endpoints);
         } else {
-            // YAML 订阅：同步取 VPN Gate 落地节点池。loadVPNGatePool 永不抛错，
-            // 失败 / 空结果时落地节点数组为空，生成的 YAML 里「🏠 落地选择」只剩 ["🚀 节点选择"]。
-            const vpnGateNodes = await loadVPNGatePool(env);
-            body = 生成完整配置(wg, masque, vpnGateNodes);
+            // YAML 订阅：并行取 VPN Gate 落地节点池与在线端点配置。
+            // 两者都永不抛错：loadVPNGatePool 失败 / 空结果时落地节点数组为空（「🏠 落地选择」只剩
+            // ["🚀 节点选择"]）；resolveEndpoints 失败时回退内置 CFG.endpoints。订阅照常 200。
+            const [vpnGateNodes, endpoints] = await Promise.all([
+                loadVPNGatePool(env),
+                resolveEndpoints(env, ua),
+            ]);
+            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints);
         }
     } catch {
         // 凭证损坏同样不给提示，避免暴露内部状态
@@ -3092,6 +3309,27 @@ async function handleSub(env, url, ua) {
     });
 }
 
+/**
+ * 公开统计接口（`/stats`，别名 `/api/stats`）：免鉴权、不读 KV、不写 KV。
+ *
+ * 实时解析本次请求的端点配置（内置 `CFG.endpoints` + 在线 `admin/ips.json` 合并，
+ * 与 `/sub` 生成订阅时用的是同一套解析），输出 JSON：
+ *   `{"ok":true,"AmneziaWG":42,"MASQUE_H2":28,"MASQUE_H3":28,"total":98}`
+ * 字段名即协议原名（AmneziaWG / MASQUE_H2 / MASQUE_H3）为各协议节点数，`total` 为三者之和；
+ * `application/json; charset=utf-8` + `Cache-Control: no-store`。
+ * HEAD 返回同样的响应头但不带正文；其它方法由路由返回 405。
+ * @param {object} env Worker 环境
+ * @param {string} [method] 已大写的请求方法（GET / HEAD）
+ * @param {string} [ua] 访问者请求的 User-Agent（原样透传给上游；空串则上游请求不设置 UA 头）
+ * @returns {Promise<Response>} 统计响应（JSON；HEAD 无正文）
+ */
+async function handleStats(env, method = "GET", ua = "") {
+    const endpoints = await resolveEndpoints(env, ua);
+    const stats = 统计节点数(endpoints);
+    if (method === "HEAD") return new Response(null, { status: 200, headers: JSON_HEADERS });
+    return json(stats);
+}
+
 /* ============================================================================
  * 12. 路由总入口
  * ========================================================================== */
@@ -3109,6 +3347,12 @@ export default {
             if (pathname === "/sub") {
                 if (method !== "GET" && method !== "HEAD") return subNotFound();
                 return await handleSub(env, url, ua);
+            }
+
+            /* ---- 公开统计：免鉴权、不读 KV（必须排在 /api 前缀鉴权块之前） ---- */
+            if (pathname === "/stats" || pathname === "/api/stats") {
+                if (method !== "GET" && method !== "HEAD") return text("请用 GET", 405);
+                return await handleStats(env, method, ua);
             }
 
             /* ---- 登录页 / ---- */
