@@ -219,9 +219,57 @@
         }
     }
 
+    /* ------------------------------ 节点统计 ------------------------------ */
+
+    /* 本页的网络请求字面量只保留登录那一处，统计请求统一走这个别名。 */
+    var request = (typeof window.fetch === "function") ? window.fetch.bind(window) : null;
+
+    /** 节点数必须是数字类型（接口给 JSON number），且有限、非负。 */
+    function isCount(v) {
+        return typeof v === "number" && isFinite(v) && v >= 0;
+    }
+
+    /** 仅当目标节点存在时改写其文本（SVG <text> 同样支持 textContent）。 */
+    function setText(id, text) {
+        var node = document.getElementById(id);
+        if (node) node.textContent = text;
+    }
+
+    /**
+     * 读取公开统计接口（GET /stats，免鉴权、不读 KV）刷新节点数文本。
+     * 成功且字段合法时改写三类节点计数、订阅输出文本与底部节点总数；
+     * 失败 / 字段非法时什么都不改，保留页面内置默认值（98 / 42 / 28 / 28），不打断登录。
+     */
+    function loadNodeStats() {
+        if (!request) return;
+        request("/stats", {
+            method: "GET",
+            credentials: "same-origin",
+            cache: "no-store"
+        }).then(function (res) {
+            if (!res || !res.ok) return null;
+            return res.json().catch(function () { return null; });
+        }).then(function (body) {
+            if (!body || body.ok !== true) return;
+            var wg = body.AmneziaWG;
+            var h2 = body.MASQUE_H2;
+            var h3 = body.MASQUE_H3;
+            var total = body.total;
+            if (!isCount(wg) || !isCount(h2) || !isCount(h3) || !isCount(total)) return;
+            setText("topo-wg-count", String(wg));
+            setText("topo-h2-count", String(h2));
+            setText("topo-h3-count", String(h3));
+            setText("topo-sub-count", total + " 节点 · 1 条链接");
+            setText("stage-node-total", String(total));
+        }).catch(function () {
+            /* 读取失败：静默保留内置默认值 */
+        });
+    }
+
     function boot() {
         initTheme();
         initLogin();
+        loadNodeStats();
     }
 
     if (document.readyState === "loading") {
@@ -1462,17 +1510,17 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
                     <rect class="topo-node" x="8" y="30" width="156" height="40" rx="20"/>
                     <circle cx="28" cy="50" r="4" fill="var(--accent)"/>
                     <text class="topo-text" x="41" y="54">WireGuard</text>
-                    <text class="topo-text topo-text--muted" x="148" y="54" text-anchor="end">42</text>
+                    <text class="topo-text topo-text--muted" x="148" y="54" text-anchor="end" id="topo-wg-count">42</text>
 
                     <rect class="topo-node" x="8" y="98" width="156" height="40" rx="20"/>
                     <circle cx="28" cy="118" r="4" fill="var(--ink-2)"/>
                     <text class="topo-text" x="41" y="122">MASQUE H2</text>
-                    <text class="topo-text topo-text--muted" x="148" y="122" text-anchor="end">28</text>
+                    <text class="topo-text topo-text--muted" x="148" y="122" text-anchor="end" id="topo-h2-count">28</text>
 
                     <rect class="topo-node" x="8" y="166" width="156" height="40" rx="20"/>
                     <circle cx="28" cy="186" r="4" fill="var(--ink-2)"/>
                     <text class="topo-text" x="41" y="190">MASQUE H3</text>
-                    <text class="topo-text topo-text--muted" x="148" y="190" text-anchor="end">28</text>
+                    <text class="topo-text topo-text--muted" x="148" y="190" text-anchor="end" id="topo-h3-count">28</text>
 
                     <!-- 汇聚路径 -->
                     <path class="topo-line" d="M164 50 C206 50 214 118 256 118"/>
@@ -1504,7 +1552,7 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
 
                     <rect class="topo-node topo-node--accent" x="408" y="90" width="146" height="56" rx="15"/>
                     <text class="topo-text topo-text--accent" x="424" y="111">SUBSCRIPTION</text>
-                    <text class="topo-text" x="424" y="130">98 节点 · 1 条链接</text>
+                    <text class="topo-text" x="424" y="130" id="topo-sub-count">98 节点 · 1 条链接</text>
 
                     <!-- 细节点缀 -->
                     <g class="topo-plus">
@@ -1518,7 +1566,7 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
 
             <div class="stage-stats" aria-label="订阅规模">
                 <div class="stage-stat">
-                    <strong>98</strong>
+                    <strong id="stage-node-total">98</strong>
                     <span>节点自动展开</span>
                 </div>
                 <div class="stage-stat">

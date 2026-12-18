@@ -30,6 +30,7 @@
 
     var state = {
         status: null,        // /api/status 原样数据（wg / masque 为脱敏摘要）
+        stats: null,         // /api/stats 公开统计（节点规模）；null = 保留页面内置默认值
         subUrl: "",          // /api/subtoken 返回的真实订阅链接
         // 只缓存公钥/私钥两个字段，/api/keys 返回的 token、deviceId 一律不进内存
         keys: { wg: null, masque: null },
@@ -68,6 +69,13 @@
         statInitValue: $("stat-init-value"),
         statInitUnit: $("stat-init-unit"),
         statInitTime: $("stat-init-time"),
+
+        statNodeTotal: $("stat-node-total"),
+        statNodeAwg: $("stat-node-awg"),
+        statNodeH2: $("stat-node-h2"),
+        statNodeH3: $("stat-node-h3"),
+        credWgNodes: $("cred-wg-nodes"),
+        credMasqueNodes: $("cred-masque-nodes"),
 
         subBadge: $("sub-badge"),
         subBadgeText: $("sub-badge-text"),
@@ -609,10 +617,49 @@
         return true;
     }
 
+    /**
+     * 校验公开统计接口的响应体，产出只含四个节点数字段的对象。
+     * 必须 ok === true，且四个字段都是非负有限数字，否则一律视为无效（返回 null）。
+     * @param {any} body 接口响应体
+     * @returns {{AmneziaWG: number, MASQUE_H2: number, MASQUE_H3: number, total: number}|null}
+     */
+    function pickStats(body) {
+        if (!body || body.ok !== true) return null;
+        var keys = ["AmneziaWG", "MASQUE_H2", "MASQUE_H3", "total"];
+        var out = {};
+        for (var i = 0; i < keys.length; i++) {
+            var value = body[keys[i]];
+            if (typeof value !== "number" || !isFinite(value) || value < 0) return null;
+            out[keys[i]] = value;
+        }
+        return out;
+    }
+
+    /**
+     * 读取公开统计接口（GET /api/stats，免鉴权、不读 KV）刷新节点规模数字。
+     * 该接口不会 401，因此不涉及会话跳转；失败 / 字段非法时静默保留当前 state.stats
+     * （首屏为 null 时页面保留内置静态默认值），不写日志、不阻断面板其它刷新。
+     * @returns {Promise<void>}
+     */
+    async function loadStats() {
+        var r = null;
+        try {
+            r = await api("/api/stats");
+        } catch (e) {
+            return;
+        }
+        if (!r || !r.ok) return;
+        var stats = pickStats(r.body);
+        if (!stats) return;
+        state.stats = stats;
+        renderData();
+    }
+
     /** 状态 → 密钥 → 订阅链接 的整轮刷新。 */
     async function refreshAll(quiet) {
         await loadStatus(quiet);
         await loadSubToken();
+        await loadStats();
         renderData();
     }
 
@@ -791,6 +838,14 @@
             el.statSubMask.textContent = state.subUrl ? "token ····" + tokenTail(state.subUrl) : "token ····";
         }
 
+        /* 概览 3：节点规模（/api/stats 的实时数字；未取到时保留 HTML 内置静态默认值） */
+        if (state.stats) {
+            if (el.statNodeTotal) el.statNodeTotal.textContent = String(state.stats.total);
+            if (el.statNodeAwg) el.statNodeAwg.textContent = "AWG " + state.stats.AmneziaWG;
+            if (el.statNodeH2) el.statNodeH2.textContent = "H2 " + state.stats.MASQUE_H2;
+            if (el.statNodeH3) el.statNodeH3.textContent = "H3 " + state.stats.MASQUE_H3;
+        }
+
         /* 概览 4：最近初始化（不写死任何耗时，只用真实数据） */
         var lastInit = readLastInit();
         var showDuration = !state.running && !!lastInit;
@@ -832,6 +887,17 @@
         }
         renderCred("wg");
         renderCred("masque");
+
+        /* 凭证卡副标题的节点数来自同一份公开统计（未取到时保留 HTML 内置静态默认值） */
+        if (state.stats) {
+            if (el.credWgNodes) {
+                el.credWgNodes.textContent = "AmneziaWG · " + state.stats.AmneziaWG + " 个节点";
+            }
+            if (el.credMasqueNodes) {
+                el.credMasqueNodes.textContent = "MASQUE H2 / H3 · "
+                    + (state.stats.MASQUE_H2 + state.stats.MASQUE_H3) + " 个节点";
+            }
+        }
 
         /* 订阅分发面板 */
         if (subReady) {
@@ -1761,7 +1827,8 @@
 
     async function loadInitial() {
         try {
-            var body = await loadStatus(false);
+            var loaded = await Promise.all([loadStatus(false), loadStats()]);
+            var body = loaded[0];
             if (body && body.wg && body.masque) {
                 log("已检测到完整凭证，可直接拉取订阅", "ok");
             } else if (body && (body.wg || body.masque)) {
