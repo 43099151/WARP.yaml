@@ -153,6 +153,16 @@ WARP 系合计 **98 个节点**。缺省端口：AmneziaWG `2408`、MASQUE `443`
 所以一份完整 YAML 订阅的 `proxies` 通常是 **98 个 WARP 节点 + 最多 24 个落地节点 = 最多 122 个节点**；
 拉不到 VPN Gate 时就是 98 个节点（与是否带落地节点无关，WARP 节点数不变）。
 
+端点也可以在线更新：**每次生成订阅**（YAML 与小火箭两条分支都会）实时 `fetch` 一次上游 `ips.json`
+（`${ADMIN_RAW_BASE}/ips.json`，默认 `https://raw.githubusercontent.com/CMToolbox/Warp.yaml/refs/heads/main/admin/ips.json`，
+透传访问者请求的 `User-Agent`（请求未带 UA 时不主动设置），**3 秒超时**）。该文件与 `_worker.js` 内置的 `CFG.endpoints` 同结构：
+`{"AmneziaWG":{"ips":[...],"ports":[...]},"MASQUE":{"ips":[...],"ports":[...]}}`。
+合法协议的配置块按 key 覆盖内置同名项（只改 `MASQUE` 就只影响 H2 / H3，`AmneziaWG` 继续用内置值），
+拉取失败（网络异常 / 超时 / 非 2xx / 非 JSON / 结构非法）或某个 key 非法时一律回退内置 `CFG.endpoints`，
+**不会导致订阅失败**（和 VPN Gate 一样，不是生成订阅的前置条件）；并发请求各自解析，不修改全局内置配置。
+所以节点数会随上游 `ips.json` 变化，默认配置仍是上面的 **98 个节点**
+（`AmneziaWG: 42` / `MASQUE_H2: 28` / `MASQUE_H3: 28`），当前生效的数量可直接看公开 JSON 统计接口 `GET /stats`。
+
 `ips` 的每个条目既可以是普通 IP（如 `162.159.198.1`，原样使用），也可以是 IPv4 CIDR（如
 `162.159.192.0/24`）：CIDR 条目在**每次请求 `/sub` 时**于该网段内随机取 1 个主机地址（prefix ≤ 30
 排除网络地址与广播地址，`/31`、`/32` 不过滤，`/32` 即该地址本身），但仍然只算 1 个 IP，节点数与
@@ -241,6 +251,7 @@ YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染�
 | POST | `/api/reg` | 是 | 注册凭证（`stage`: `wg` / `masque` / `all`） |
 | GET | `/api/keys` | 是 | 导出完整凭证（**唯一含私钥的接口**） |
 | GET | `/sub?token=...` | token | 订阅配置；token 缺失/错误一律 404，不返回任何提示。按请求 UA 分流：UA 小写包含 `shadowrocket` 返回小火箭订阅（`wg://` / `masque://` 链接的 Base64 列表，`text/plain`），其余 UA 返回 mihomo YAML |
+| GET | `/stats` | 否 | 公开统计（免鉴权、不读 KV）：实时拉取 `ips.json`（透传访问者请求的 `User-Agent`，请求未带 UA 时不主动设置）后返回 JSON，示例 `{"ok":true,"AmneziaWG":42,"MASQUE_H2":28,"MASQUE_H3":28,"total":98}` —— `AmneziaWG` / `MASQUE_H2` / `MASQUE_H3` 为各协议节点数（字段名即协议原名），`total` 为合计（`application/json; charset=utf-8`、`Cache-Control: no-store`）；`/api/stats` 为同义别名，只接受 GET / HEAD（HEAD 同头无正文），其它方法 405 |
 | GET | `/admin` | 是 | 301 → `/admin/` |
 | GET | `/admin/*` | 是 | 反代 `ADMIN_RAW_BASE` 的静态资源（缓存 300s） |
 
