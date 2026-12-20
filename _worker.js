@@ -865,8 +865,12 @@ const CFG = {
     enableIpv6: false,
     // AWG 混淆参数（jc/jmin/jmax/i1）不写死全局值：见 awgObfsOption()，按设备私钥 + 端点派生。
     // 端点配置：**按协议区分 IP 与端口，默认交叉展开（笛卡尔积：IP 外层、端口内层）**。
-    // 即 每个 IP × 每个端口 = 一个节点，序号按协议各自从 1 递增；MASQUE_H2 与 MASQUE_H3 共用
-    // 下方 MASQUE 配置（也可为某协议单独写同名键覆盖）。实际节点数由下方配置展开决定。
+    // 即 每个 IP × 每个端口 = 一个节点，序号按协议各自从 1 递增。
+    // 协议键各自独立：AmneziaWG / MASQUE_H2 / MASQUE_H3；H2 与 H3 仅小部分 IP 与端口重合，
+    // 因此新增 MASQUE_H2 单独控制 H2 的 IP 范围与端口，H3 继续沿用老的共享键 MASQUE。
+    // 兼容性：老字段 MASQUE 保持原样不动（已部署项目与旧 ips.json 仍按原语义工作）；
+    // 某个 MASQUE 协议未写自己的同名键时，才会回落到共享键 MASQUE（见 endpointConfig）。
+    // 实际节点数由下方配置展开决定。
     // 写法：ips 是端点条目数组（字符串，或 {ip, port} 对象），ports 是端口数组（数字或字符串均可）。
     // **自带端口的 ips 条目**（如 "engage.cloudflareclient.com:4500"、"211.47.66.131:50044"、
     // "[2001:db8::1]:4500"，或 {ip, port} 对象）**只生成 1 个节点（就用该条目预设的端口）**，
@@ -889,6 +893,7 @@ const CFG = {
                 "8.39.214.0/24",
                 "8.47.69.0/24",
                 "162.159.192.0/24",
+                "162.159.193.0/24",
                 "162.159.195.0/24",
                 "188.114.96.0/24",
                 "188.114.97.0/24",
@@ -896,10 +901,16 @@ const CFG = {
                 "188.114.99.0/24",
             ],
 
-            ports: [2408, 500, 1701],
+            ports: [2408, 500, 1701, 4500],
         },
+        // 老的共享字段：保持原值不改，旧部署 / 旧 ips.json 与 H3 缺省继续使用。
         MASQUE: {
             ips: ["162.159.198.1", "162.159.198.2", "162.159.199.1", "162.159.199.2"],
+            ports: [443, 500, 1701, 4500, 4443, 8443, 8095],
+        },
+        // 新增字段：单独控制 MASQUE over HTTP/2（实测 198/199 两段除 .1 外均可用的区段）。
+        MASQUE_H2: {
+            ips: ["162.159.198.0/24", "162.159.199.0/24"],
             ports: [443, 500, 1701, 4500, 4443, 8443, 8095],
         },
     },
@@ -926,7 +937,12 @@ const MASQUE_DEFAULT_PORT = 443;
 const AWG_DEFAULT_IP = "162.159.192.1";
 /** MASQUE 缺省端点 IP（设备记录没有 serverV4 时使用）。 */
 const MASQUE_DEFAULT_IP = "162.159.198.2";
-/** CFG.endpoints 里 MASQUE_H2 / MASQUE_H3 共用的配置键（也可为某协议单独写同名键覆盖）。 */
+/**
+ * 老的 MASQUE 共享配置键（向下兼容，勿改）：
+ * 已部署项目与旧 ips.json 只用 MASQUE 同时控制 H2 / H3；新配置可用协议同名键
+ * （PROTOCOL_H2 / PROTOCOL_H3，如 MASQUE_H2）单独覆盖自己的 IP 范围与端口，
+ * 未单独配置的协议才回落到此共享键。
+ */
 const MASQUE_ENDPOINT_KEY = "MASQUE";
 /** IPv4 点分十进制的段数。 */
 const IPV4_OCTET_COUNT = 4;
@@ -941,7 +957,8 @@ const UINT32_SPACE = 4294967296;
 
 /**
  * 上游端点配置文件名：生成订阅时实时拉取 `${rawBase(env)}/ips.json`，
- * 与 `CFG.endpoints` 同结构（`{"AmneziaWG":{"ips":[...],"ports":[...]},"MASQUE":{...}}`）。
+ * 与 `CFG.endpoints` 同结构（`{"AmneziaWG":{"ips":[...],"ports":[...]},"MASQUE":{...},"MASQUE_H2":{...}}`）。
+ * 老部署 / 旧 ips.json 只写 `MASQUE` 时仍同时作用于 H2 与 H3（见 resolveEndpoints 的兼容处理）。
  * 拉取失败 / 结构非法一律回退内置 `CFG.endpoints`，不影响订阅生成。
  */
 const IPS_JSON_FILE = "ips.json";
@@ -1425,6 +1442,10 @@ async function fetchRemoteEndpoints(env, ua = "") {
  *
  * 浅合并语义：远程合法的 key 覆盖内置同名 key，远程缺失 / 非法的 key 保留内置回退。
  * 返回新对象（不修改全局 `CFG.endpoints`），避免并发请求互相污染。
+ *
+ * 向下兼容（老格式远程 ips.json 只有共享键 MASQUE、没有 MASQUE_H2 / MASQUE_H3）：
+ * 此时保持老语义「MASQUE 同时控制 H2 与 H3」——移除内置的单独协议键，让 H2 / H3 都回落到
+ * 远程 MASQUE；若远程已显式给出某协议的单独键，则该协议用远程单独键，不受影响。
  * @param {object} env Worker 环境
  * @param {string} [ua] 访问者请求的 User-Agent（原样透传给上游；空串则上游请求不设置 UA 头）
  * @returns {Promise<object>} 本次请求使用的端点配置（永不为 null）
@@ -1432,12 +1453,22 @@ async function fetchRemoteEndpoints(env, ua = "") {
 async function resolveEndpoints(env, ua = "") {
     const base = isPlainObject(CFG.endpoints) ? CFG.endpoints : {};
     const remote = await fetchRemoteEndpoints(env, ua);
-    return { ...base, ...(remote || {}) };
+    const merged = { ...base, ...(remote || {}) };
+    const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+    if (remote && hasOwn(remote, MASQUE_ENDPOINT_KEY)) {
+        // 旧版 ips.json 只写了共享 MASQUE：不能被内置新增的 MASQUE_H2（或未来内置的 MASQUE_H3）抢占，
+        // 否则老用户自定义的 MASQUE 对 H2 会悄悄失效。
+        for (const protocol of [PROTOCOL_H2, PROTOCOL_H3]) {
+            if (!hasOwn(remote, protocol)) delete merged[protocol];
+        }
+    }
+    return merged;
 }
 
 /**
  * 取某协议的端点配置块（默认取 `CFG.endpoints` 里的 `{ips, ports}`）。
- * 查找顺序：先按协议名取（如 MASQUE_H2 可单独覆盖），MASQUE 系列再落到共用的 MASQUE 键。
+ * 查找顺序：先按协议名取（如 MASQUE_H2 / MASQUE_H3 单独覆盖自己的 IP 与端口），
+ * 该协议没有单独配置块时，MASQUE 系列再回落到老的共享键 MASQUE（向下兼容）。
  * @param {string} protocol 协议标签（PROTOCOL_*）
  * @param {object} [endpoints] 端点配置（缺省用内置 CFG.endpoints；可为在线拉取的合并结果）
  * @returns {{ips?: unknown[], ports?: unknown[]}|null} 端点配置块，缺失时 null
@@ -1445,10 +1476,10 @@ async function resolveEndpoints(env, ua = "") {
 function endpointConfig(protocol, endpoints = CFG.endpoints) {
     const all = isPlainObject(endpoints) ? endpoints : {};
     const own = all[protocol];
-    if (own && typeof own === "object") return own;
+    if (isPlainObject(own)) return own;
     if (protocol === PROTOCOL_AWG) return null;
     const shared = all[MASQUE_ENDPOINT_KEY];
-    return shared && typeof shared === "object" ? shared : null;
+    return isPlainObject(shared) ? shared : null;
 }
 
 /**
@@ -1613,7 +1644,7 @@ function endpointNodeCount(entry, portCount) {
  * ports 为空 → 按 1 个端口计；逐 ips 条目求和：自带合法显式端口的条目计 1，其余计 ports 数量。
  * 字段名直接用协议原名（PROTOCOL_ORDER：AmneziaWG / MASQUE_H2 / MASQUE_H3），键顺序与协议顺序一致，
  * 末尾 `total` 为各协议节点数之和。默认内置配置返回形如
- * `{ ok: true, AmneziaWG: 42, MASQUE_H2: 28, MASQUE_H3: 28, total: 98 }`。
+ * `{ ok: true, AmneziaWG: 60, MASQUE_H2: 14, MASQUE_H3: 28, total: 102 }`。
  *
  * @param {object} [endpoints] 端点配置（缺省用内置 CFG.endpoints；可为在线拉取后的合并结果）
  * @returns {object} 统计对象（`ok` + 各协议节点数 + `total`）
@@ -3314,7 +3345,7 @@ async function handleSub(env, url, ua) {
  *
  * 实时解析本次请求的端点配置（内置 `CFG.endpoints` + 在线 `admin/ips.json` 合并，
  * 与 `/sub` 生成订阅时用的是同一套解析），输出 JSON：
- *   `{"ok":true,"AmneziaWG":42,"MASQUE_H2":28,"MASQUE_H3":28,"total":98}`
+ *   `{"ok":true,"AmneziaWG":60,"MASQUE_H2":14,"MASQUE_H3":28,"total":102}`
  * 字段名即协议原名（AmneziaWG / MASQUE_H2 / MASQUE_H3）为各协议节点数，`total` 为三者之和；
  * `application/json; charset=utf-8` + `Cache-Control: no-store`。
  * HEAD 返回同样的响应头但不带正文；其它方法由路由返回 405。
