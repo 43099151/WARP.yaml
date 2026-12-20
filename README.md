@@ -166,7 +166,7 @@ WARP 系合计 **102 个节点**。缺省端口：AmneziaWG `2408`、MASQUE `443
 端点也可以在线更新：**每次生成订阅**（YAML 与小火箭两条分支都会）实时 `fetch` 一次上游 `ips.json`
 （`${ADMIN_RAW_BASE}/ips.json`，默认 `https://raw.githubusercontent.com/CMToolbox/Warp.yaml/refs/heads/main/admin/ips.json`，
 透传访问者请求的 `User-Agent`（请求未带 UA 时不主动设置），**3 秒超时**）。该文件与 `_worker.js` 内置的 `CFG.endpoints` 同结构：
-`{"AmneziaWG":{"ips":[...],"ports":[...],"ipv6s":[...]},"MASQUE":{"ips":[...],"ports":[...],"ipv6s":[...]},"MASQUE_H2":{"ips":[...],"ports":[...],"ipv6s":[...]}}`。
+`{"AmneziaWG":{"ips":[...],"ipv6s":[...],"ports":[...]},"MASQUE":{"ips":[...],"ipv6s":[...],"ports":[...]},"MASQUE_H2":{"ips":[...],"ipv6s":[...],"ports":[...]}}`。
 合法协议的配置块按 key 覆盖内置同名项（改 `MASQUE_H2` 只影响 H2，`MASQUE` 继续作为共享兜底与 H3 缺省），
 可选 `ipv6s` 字段为非空数组时一并保留（端口复用该块的 `ports`；远程块省略 `ipv6s` 时该协议不追加 IPv6 补充节点），
 拉取失败（网络异常 / 超时 / 非 2xx / 非 JSON / 结构非法）或某个 key 非法时一律回退内置 `CFG.endpoints`，
@@ -212,6 +212,11 @@ AmneziaWG 额外含一个不带端口的 `engage.cloudflareclient.com` 条目（
   仓库在线 `admin/ips.json` 下 IPv4 请求 106、IPv6 请求 156（`AmneziaWG: 72` / `MASQUE_H2: 28` / `MASQUE_H3: 56`）。
 - `ipv6s` 里的 CIDR 每次生成订阅时随机取地址（`/128` 原样使用，避开全零主机位）；非法 IPv6 条目跳过。
   远程旧 `ips.json` 的协议块没有 `ipv6s` 字段时，该协议不追加 IPv6 节点（不回填内置 ipv6s，向后兼容）。
+- **IPv6 导出格式合法**：合法 IPv6 端点统一规范化为 RFC 5952 文本（小写、去前导零、最长零段压缩为 `::`、
+  去掉方括号；对象写法 `{"ip":"[2001:db8::1]"}` 也按同一规则处理），YAML 与小火箭两条分支输出一致。
+  mihomo YAML 的 `server` 对以冒号开头/结尾的 IPv6（`::`、`::1`、`2001:db8::`）加双引号（否则被当成映射分隔符），
+  对规范形仍为「纯数字 + 单冒号」的 IPv6（如 `1:2:3:4:5:6:7:8`）也加双引号（避免 YAML 1.1 解析器误判为六十进制整数），
+  其余 IPv6 与 IPv4/域名保持裸写；Shadowrocket 链接里的 IPv6 host 始终单层 `[...]` 包裹。
 - 当前内置与 `admin/ips.json` 的 IPv6 内容来自验证报告的候选来源（本机无 IPv6 出口，未逐项实测）：
   - `AmneziaWG.ipv6s`：`2606:4700:d0::/48`、`2606:4700:d1::/48`（复用 4 端口）
   - `MASQUE.ipv6s`（H3）：`2606:4700:103::1`、`2606:4700:103::2`、`2606:4700:104::1`、`2606:4700:104::2`（复用 7 端口）
@@ -298,7 +303,7 @@ YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染�
 | POST | `/api/subtoken/reset` | 是 | 重新生成订阅 token |
 | POST | `/api/reg` | 是 | 注册凭证（`stage`: `wg` / `masque` / `all`） |
 | GET | `/api/keys` | 是 | 导出完整凭证（**唯一含私钥的接口**） |
-| GET | `/sub?token=...` | token | 订阅配置；token 缺失/错误一律 404，不返回任何提示。按请求 UA 分流：UA 小写包含 `shadowrocket` 返回小火箭订阅（`wg://` / `masque://` 链接的 Base64 列表，`text/plain`），其余 UA 返回 mihomo YAML；来源 IP 为 IPv6（`CF-Connecting-IP` 判定）时追加各协议 `ipv6s` 补充节点，否则保持原 IPv4 输出不变 |
+| GET | `/sub?token=...` | token | 订阅配置；token 缺失/错误一律 404，不返回任何提示。按请求 UA 分流：UA 小写包含 `shadowrocket` 返回小火箭订阅（`wg://` / `masque://` 链接的 Base64 列表，`text/plain`），其余 UA 返回 mihomo YAML；来源 IP 为 IPv6（优先 `CF-Connecting-IP`，缺失回退 `X-Forwarded-For` 首项 / `X-Real-IP` 判定）时追加各协议 `ipv6s` 补充节点，否则保持原 IPv4 输出不变 |
 | GET | `/stats` | 否 | 公开统计（免鉴权、不读 KV）：实时拉取 `ips.json`（透传访问者请求的 `User-Agent`，请求未带 UA 时不主动设置）后返回 JSON，示例 `{"ok":true,"AmneziaWG":60,"MASQUE_H2":14,"MASQUE_H3":28,"total":102}` —— `AmneziaWG` / `MASQUE_H2` / `MASQUE_H3` 为各协议节点数（字段名即协议原名），`total` 为合计（`application/json; charset=utf-8`、`Cache-Control: no-store`）；`/api/stats` 为同义别名，只接受 GET / HEAD（HEAD 同头无正文），其它方法 405 |
 | GET | `/admin` | 是 | 301 → `/admin/` |
 | GET | `/admin/*` | 是 | 反代 `ADMIN_RAW_BASE` 的静态资源（缓存 300s） |

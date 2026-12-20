@@ -1261,6 +1261,26 @@ rules:
 const withMask = (addr, mask) => (!addr ? "" : addr.includes("/") ? addr : addr + mask);
 
 /**
+ * YAML 端点 `server` 标量：IPv4 / 域名原样输出；合法 IPv6 先规范化为 RFC 5952 文本
+ * （小写、去前导零、最长零段压缩、去方括号），再按需加双引号：
+ *   - 以冒号开头或结尾的 IPv6（如 `::`、`::1`、`2001:db8::`）会被 YAML 当作映射分隔符，必须加引号，
+ *     否则整份订阅无法解析；
+ *   - 规范形仍为「纯数字 + 单冒号」的 IPv6（如 `1:2:3:4:5:6:7:8`）会被 YAML 1.1 解析器
+ *     （PyYAML 等）当成六十进制整数，也加引号（mihomo 的 yaml.v3 不误判，但引号更通用）。
+ * 其余常规 IPv6 保持裸写，非 IPv6 输出保持原样。
+ * @param {string} ip 端点地址
+ * @returns {string} YAML 标量文本
+ */
+function yamlEndpointHost(ip) {
+    const host = normalizeEndpointHost(ip);
+    if (!host.includes(":")) return host;
+    if (host.startsWith(":") || host.endsWith(":") || /^\d+(?::\d+)+$/.test(host)) {
+        return JSON.stringify(host);
+    }
+    return host;
+}
+
+/**
  * 端口归一化：只接受 1..65535 的整数（字符串数字亦可），其余一律返回 0。
  *
  * 类型守卫：只处理 number 与 string，其余类型（null / undefined / 对象 / 数组 / 布尔等）直接返回 0。
@@ -1604,6 +1624,13 @@ function parseIpv6BigInt(text) {
     let s = text.trim().toLowerCase();
     if (s.startsWith("[") && s.endsWith("]")) s = s.slice(1, -1);
     if (!s || /\s/.test(s) || s.includes("%")) return null;
+    // 内嵌 IPv4 只能出现在整个地址的末尾（最后一个冒号之后），且不能带前导零
+    if (s.includes(".")) {
+        const lastColon = s.lastIndexOf(":");
+        if (lastColon < 0) return null;
+        if (s.slice(0, lastColon).includes(".")) return null;
+        if (!s.slice(lastColon + 1).includes(".")) return null;
+    }
 
     const parsePart = (part) => {
         if (part === "") return [];
@@ -1616,6 +1643,7 @@ function parseIpv6BigInt(text) {
                 if (i !== segs.length - 1) return null;
                 const v4 = parseIpv4(seg);
                 if (v4 === null) return null;
+                if (seg.split(".").some((p) => p.length > 1 && p.startsWith("0"))) return null;
                 out.push((v4 >>> 16) & 0xffff, v4 & 0xffff);
             } else {
                 if (!/^[0-9a-f]{1,4}$/.test(seg)) return null;
@@ -1688,6 +1716,18 @@ function isIpv6Address(text) {
     const s = text.trim();
     if (!s || !s.includes(":")) return false;
     return parseIpv6BigInt(s) !== null;
+}
+
+/**
+ * 端点地址归一化：合法 IPv6 字面量（可带方括号、大小写、未压缩、内嵌 IPv4）统一成
+ * RFC 5952 规范文本（小写、去前导零、最长零段压缩为 `::`、去掉方括号）；
+ * IPv4 / 域名 / 非法串原样返回。导出 YAML 与小火箭链接共用，避免方括号嵌套或非规范写法。
+ * @param {string} ip 端点地址
+ * @returns {string} 规范化后的端点地址
+ */
+function normalizeEndpointHost(ip) {
+    const value = isIpv6Address(ip) ? parseIpv6BigInt(ip) : null;
+    return value === null ? String(ip) : formatIpv6(value);
 }
 
 /**
@@ -1794,6 +1834,9 @@ function expandEndpointEntries(rawIps, rawPorts, fallback, { ipv6 = false } = {}
             resolvedIp = ipOnly;
             if (ipv6 && !isIpv6Address(resolvedIp)) continue;
         }
+        // 合法 IPv6 统一规范为 RFC 5952 文本（字符串条目已去方括号，对象条目可能带方括号，这里一并处理）；
+        // IPv4 与域名原样返回，非 IPv6 输出不受影响
+        resolvedIp = normalizeEndpointHost(resolvedIp);
         if (presetPort > 0) {
             list.push(parseEndpoint({ ip: resolvedIp, port: presetPort }, fallback.port, fallback));
             continue;
@@ -1986,7 +2029,7 @@ function GetAmneziaWG(dev, endpoint, name = PROTOCOL_AWG) {
     private-key: "${dev.privateKey}"${v6}
     ip: 172.16.0.2
     peers:
-      - server: ${target.ip}
+      - server: ${yamlEndpointHost(target.ip)}
         port: ${target.port}
         public-key: "${dev.serverPublicKey || WG_SERVER_PUBLIC_KEY}"
         allowed-ips: ${allowed}
@@ -2019,7 +2062,7 @@ function masqueNode(dev, endpoint, name, network) {
     return `
   - name: ${JSON.stringify(String(name))}
     type: masque
-    server: ${target.ip}
+    server: ${yamlEndpointHost(target.ip)}
     port: ${target.port}${network === "h2" ? "\n    network: h2" : ""}
     uri: ${EDGE_URI}
     sni: ${随机SNI域名()}
@@ -2263,12 +2306,12 @@ function encodeSrValue(value) {
 }
 
 /**
- * 把已解析端点格式化成链接里的 host:port（IPv6 字面量要加方括号）。
+ * 把已解析端点格式化成链接里的 host:port（IPv6 字面量统一规范化为 RFC 5952 并加单层方括号）。
  * @param {{ip: string, port: number}} endpoint 已解析端点
  * @returns {string} 形如 "162.159.192.185:2408" 或 "[2606:4700::1]:2408"
  */
 function srHostPort(endpoint) {
-    const host = String(endpoint.ip);
+    const host = normalizeEndpointHost(endpoint.ip);
     return `${host.includes(":") ? `[${host}]` : host}:${endpoint.port}`;
 }
 
