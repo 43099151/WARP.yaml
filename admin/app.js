@@ -15,7 +15,6 @@
     var LOG_MAX = 300;
     var THEME_KEY = "warp.theme";
     var LAST_INIT_KEY = "warp.lastInit";
-    var MASK = "••••••••";
     var SVG_NS = "http://www.w3.org/2000/svg";
 
     /* 初始化流程参数（与后端 /api/reg 的语义保持一致） */
@@ -34,7 +33,6 @@
         subUrl: "",          // /api/subtoken 返回的真实订阅链接
         // 只缓存公钥/私钥两个字段，/api/keys 返回的 token、deviceId 一律不进内存
         keys: { wg: null, masque: null },
-        reveal: { wg: false, masque: false },
         logs: [],
         running: false,      // 初始化流程是否运行中
         activeStep: null,    // 当前步骤 id（wg / masque）
@@ -193,17 +191,6 @@
         if (idx < 0) return "····";
         var token = String(url).slice(idx + 6);
         return token ? token.slice(-4) : "····";
-    }
-
-    /**
-     * 密钥掩码：保留少量首尾字符便于用户核对，中段一律遮蔽。
-     * 长度不足 12 时连首尾都不露出，避免整串被拼出来。
-     * @param {string} key 明文密钥
-     * @returns {string}
-     */
-    function maskKey(key) {
-        if (typeof key !== "string" || !key || key.length < 12) return MASK;
-        return key.slice(0, 6) + MASK + key.slice(-4);
     }
 
     /**
@@ -556,14 +543,12 @@
         } catch (e) {
             log("读取凭证密钥失败：" + (e && e.message ? e.message : e), "err");
             state.keys = { wg: null, masque: null };
-            state.reveal = { wg: false, masque: false };
             return;
         }
 
         if (!r.ok) {
             log("读取凭证密钥失败：" + errOf(r), "err");
             state.keys = { wg: null, masque: null };
-            state.reveal = { wg: false, masque: false };
             return;
         }
 
@@ -572,8 +557,6 @@
             wg: pickKeyPair(body.wg),
             masque: pickKeyPair(body.masque)
         };
-        // 取到的可能是新私钥（重新注册后），一律回到掩码态
-        state.reveal = { wg: false, masque: false };
     }
 
     /**
@@ -591,7 +574,6 @@
 
         // 先清空并按「无密钥」降级渲染，避免刷新瞬间还展示上一轮的旧密钥
         state.keys = { wg: null, masque: null };
-        state.reveal = { wg: false, masque: false };
         renderData();
 
         await loadKeys();
@@ -697,7 +679,7 @@
         return "第 " + (idx + 1) + " / 2 步 · " + STEP_LABEL[step];
     }
 
-    /** 渲染某段凭证卡：设备 ID / 注册时间 / 公钥 / 私钥（默认掩码）与按钮可用性。 */
+    /** 渲染某段凭证卡：设备 ID / 注册时间 / 公钥 / 私钥（明文展示）与按钮可用性。 */
     function renderCred(stage) {
         var card = document.querySelector('.cred[data-cred="' + stage + '"]');
         if (!card) return;
@@ -707,7 +689,6 @@
         var item = state.keys ? state.keys[stage] : null;
         var pubKey = item ? item.publicKey : "";
         var privKey = item ? item.privateKey : "";
-        var revealed = has && privKey && !!state.reveal[stage];
 
         card.classList.toggle("is-empty", !has);
 
@@ -739,14 +720,10 @@
 
         var privNode = card.querySelector('[data-field="priv"]');
         if (privNode) {
-            var privText = "未注册";
-            if (has && privKey) privText = revealed ? privKey : maskKey(privKey);
-            else if (has) privText = "—";
-            privNode.textContent = privText;
+            privNode.textContent = has ? (privKey || "—") : "未注册";
             privNode.classList.toggle("is-empty", !has || !privKey);
-            privNode.classList.toggle("is-masked", has && !!privKey && !revealed);
-            /* 仅明文态暴露完整私钥；掩码/空态清除 title，避免悬停泄露或展示掩码串 */
-            if (has && privKey && revealed) privNode.title = privKey;
+            /* 与公钥同构：单行省略号展示，完整明文挂在 title 悬停可见；无密钥时清空避免无意义提示 */
+            if (has && privKey) privNode.title = privKey;
             else privNode.removeAttribute("title");
         }
 
@@ -759,20 +736,6 @@
         if (privCopyBtn) {
             privCopyBtn.hidden = !has;
             privCopyBtn.disabled = !(has && privKey);
-        }
-        var privToggleBtn = card.querySelector('[data-action="toggle-priv"]');
-        if (privToggleBtn) {
-            privToggleBtn.hidden = !has;
-            privToggleBtn.disabled = !(has && privKey);
-            privToggleBtn.classList.toggle("is-active", !!revealed);
-            privToggleBtn.setAttribute("aria-pressed", revealed ? "true" : "false");
-            var textNode = privToggleBtn.querySelector("[data-toggle-text]");
-            if (textNode) textNode.textContent = revealed ? "隐藏" : "显示";
-            var useNode = privToggleBtn.querySelector("[data-eye-icon] use");
-            if (useNode) useNode.setAttribute("href", revealed ? "#i-eye-off" : "#i-eye");
-            var label = (stage === "wg" ? "WireGuard" : "MASQUE") + " 私钥" + (revealed ? "隐藏" : "显示");
-            privToggleBtn.setAttribute("aria-label", label);
-            privToggleBtn.title = label;
         }
     }
 
@@ -1732,19 +1695,6 @@
         }
     }
 
-    /**
-     * 切换某段私钥的明文 / 掩码显示。
-     * @param {"wg"|"masque"} stage 阶段名
-     */
-    function toggleReveal(stage) {
-        var item = state.keys ? state.keys[stage] : null;
-        if (!item || !item.privateKey) return;
-        state.reveal[stage] = !state.reveal[stage];
-        renderCred(stage);
-        var label = stage === "wg" ? "WireGuard" : "MASQUE";
-        log(label + " 私钥已" + (state.reveal[stage] ? "显示" : "隐藏"), "info");
-    }
-
     /* ------------------------------ 刷新 ------------------------------ */
 
     async function refreshStatus() {
@@ -1817,7 +1767,6 @@
                 btn.addEventListener("click", function () {
                     if (action === "copy-pub") copyKey(stage, "pub", btn);
                     else if (action === "copy-priv") copyKey(stage, "priv", btn);
-                    else if (action === "toggle-priv") toggleReveal(stage);
                 });
             })(actions[i]);
         }
