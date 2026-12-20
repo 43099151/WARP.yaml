@@ -140,30 +140,45 @@ README.md          本文档
 ### 订阅是怎么生成的
 
 `CFG.endpoints` 给每个协议配一组 `ips` 和一组 `ports`，生成时**交叉展开（笛卡尔积：IP 外层、端口内层）**，
-节点名格式是 `协议-序号`（序号按协议各自从 1 递增，节点名不含端点，端点写在节点的 `server` / `port` 里）：
+节点名格式是 `协议-序号`（序号按协议各自从 1 递增，节点名不含端点，端点写在节点的 `server` / `port` 里）。
+H2 与 H3 的可用 IP / 端口只有小部分重合，因此两者分别配置：新增 `MASQUE_H2` 单独控制 H2；**老字段 `MASQUE` 保持原值不动**，
+继续作为 H3 的缺省与旧部署 / 旧 `ips.json` 的兼容兜底（某个协议没有自己的同名配置块时才会回落到 `MASQUE`）：
 
 | 协议 | `CFG.endpoints` 配置 | IP × 端口 | 节点数 | 节点类型 |
 | --- | --- | --- | --- | --- |
-| `AmneziaWG` | 14 个 CIDR（`8.6.112.0/24`、`8.34.70.0/24`、`8.34.146.0/24`、`8.35.211.0/24`、`8.39.125.0/24`、`8.39.204.0/24`、`8.39.214.0/24`、`8.47.69.0/24`、`162.159.192.0/24`、`162.159.195.0/24`、`188.114.96.0/24`、`188.114.97.0/24`、`188.114.98.0/24`、`188.114.99.0/24`，每次生成订阅时在各自网段内随机取 1 个主机地址，排除 `.0` 与 `.255`）× 3 个端口（`2408, 500, 1701`） | 14 × 3 | 42 | `wireguard` + `amnezia-wg-option` 混淆参数 |
-| `MASQUE_H2` | 4 个 IP（`162.159.198.1/.2`、`162.159.199.1/.2`）× 7 个端口（`443, 500, 1701, 4500, 4443, 8443, 8095`） | 4 × 7 | 28 | `masque` + `network: h2`（TCP） |
-| `MASQUE_H3` | 与 `MASQUE_H2` 共用同一份 MASQUE 配置 | 4 × 7 | 28 | `masque` + `network: quic`（QUIC） |
+| `AmneziaWG` | 15 个 CIDR（`8.6.112.0/24`、`8.34.70.0/24`、`8.34.146.0/24`、`8.35.211.0/24`、`8.39.125.0/24`、`8.39.204.0/24`、`8.39.214.0/24`、`8.47.69.0/24`、`162.159.192.0/24`、`162.159.193.0/24`、`162.159.195.0/24`、`188.114.96.0/24`、`188.114.97.0/24`、`188.114.98.0/24`、`188.114.99.0/24`，每次生成订阅时在各自网段内随机取 1 个主机地址，排除 `.0` 与 `.255`）× 4 个端口（`2408, 500, 1701, 4500`） | 15 × 4 | 60 | `wireguard` + `amnezia-wg-option` 混淆参数 |
+| `MASQUE_H2` | 新字段 `MASQUE_H2`：2 个 CIDR（`162.159.198.0/24`、`162.159.199.0/24`，每次随机取 1 个主机地址；`.1` 在 H2 不可用，重拉订阅换一个即可）× 7 个端口（`443, 500, 1701, 4500, 4443, 8443, 8095`） | 2 × 7 | 14 | `masque` + `network: h2`（TCP） |
+| `MASQUE_H3` | 回落老字段 `MASQUE`：4 个 IP（`162.159.198.1/.2`、`162.159.199.1/.2`）× 7 个端口（`443, 500, 1701, 4500, 4443, 8443, 8095`） | 4 × 7 | 28 | `masque` + `network: quic`（QUIC） |
 
-WARP 系合计 **98 个节点**。缺省端口：AmneziaWG `2408`、MASQUE `443`；配置缺失或端口非法时自动回退缺省值。
+WARP 系合计 **102 个节点**。缺省端口：AmneziaWG `2408`、MASQUE `443`；配置缺失或端口非法时自动回退缺省值。
 节点名冲突时会追加 `-2` / `-3`（mihomo 不允许重名节点）。
 
+> **端口核对**：H2 与 H3 的端口号集合相同，都是 `443, 500, 1701, 4500, 4443, 8443, 8095`（Cloudflare 官方防火墙文档：
+> 默认 UDP 443，回落 UDP 500 / 1701 / 4500 / 4443 / 8443 / 8095 与 TCP 443）。差异在传输层与地址池/SNI
+> （H2 = TCP，H3 = UDP），不在端口号；两边 `ports` 仍各自独立配置，后续某端口单边失效直接改对应块即可。
+> 验证覆盖度：H2 的 TCP 443 对 `198/199` 两段 510 个 IP 全量通过，其余 6 个 TCP 端口为 4 个抽样 IP 通过；
+> H3 的 7 个 UDP 端口在 `.198.1/.2`、`.199.1` 稳定通过，`.199.2` 早期 7 端口通过但后续 QUIC 443 偶发超时。
+
 此外，YAML 订阅还会附带最多 **24 个 VPN Gate OpenVPN 落地节点**（`JP住宅-1` 这类命名，见下方「住宅落地」），
-所以一份完整 YAML 订阅的 `proxies` 通常是 **98 个 WARP 节点 + 最多 24 个落地节点 = 最多 122 个节点**；
-拉不到 VPN Gate 时就是 98 个节点（与是否带落地节点无关，WARP 节点数不变）。
+所以一份完整 YAML 订阅的 `proxies` 通常是 **102 个 WARP 节点 + 最多 24 个落地节点 = 最多 126 个节点**；
+拉不到 VPN Gate 时就是 102 个节点（与是否带落地节点无关，WARP 节点数不变）。
 
 端点也可以在线更新：**每次生成订阅**（YAML 与小火箭两条分支都会）实时 `fetch` 一次上游 `ips.json`
 （`${ADMIN_RAW_BASE}/ips.json`，默认 `https://raw.githubusercontent.com/CMToolbox/Warp.yaml/refs/heads/main/admin/ips.json`，
 透传访问者请求的 `User-Agent`（请求未带 UA 时不主动设置），**3 秒超时**）。该文件与 `_worker.js` 内置的 `CFG.endpoints` 同结构：
-`{"AmneziaWG":{"ips":[...],"ports":[...]},"MASQUE":{"ips":[...],"ports":[...]}}`。
-合法协议的配置块按 key 覆盖内置同名项（只改 `MASQUE` 就只影响 H2 / H3，`AmneziaWG` 继续用内置值），
+`{"AmneziaWG":{"ips":[...],"ipv6s":[...],"ports":[...]},"MASQUE":{"ips":[...],"ipv6s":[...],"ports":[...]},"MASQUE_H2":{"ips":[...],"ipv6s":[...],"ports":[...]}}`。
+合法协议的配置块按 key 覆盖内置同名项（改 `MASQUE_H2` 只影响 H2，`MASQUE` 继续作为共享兜底与 H3 缺省），
+可选 `ipv6s` 字段为非空数组时一并保留（端口复用该块的 `ports`；远程块省略 `ipv6s` 时该协议不追加 IPv6 补充节点），
 拉取失败（网络异常 / 超时 / 非 2xx / 非 JSON / 结构非法）或某个 key 非法时一律回退内置 `CFG.endpoints`，
 **不会导致订阅失败**（和 VPN Gate 一样，不是生成订阅的前置条件）；并发请求各自解析，不修改全局内置配置。
-所以节点数会随上游 `ips.json` 变化，默认配置仍是上面的 **98 个节点**
-（`AmneziaWG: 42` / `MASQUE_H2: 28` / `MASQUE_H3: 28`），当前生效的数量可直接看公开 JSON 统计接口 `GET /stats`。
+**向下兼容**：仓库的 `ips.json` 保留老键 `MASQUE` 原样不动，只新增 `MASQUE_H2`；旧部署代码只会读 `MASQUE`，
+忽略新键，因此照常可用。反过来，新版代码读取只含 `MASQUE` 的旧 `ips.json` 时，仍按老语义让 `MASQUE` 同时控制 H2 / H3
+（不会被内置的 `MASQUE_H2` 抢占）；远程显式写了 `MASQUE_H2`（或 `MASQUE_H3`）时，对应协议才改用远程单独键。
+所以节点数会随上游 `ips.json` 变化，内置默认配置是上面的 **102 个节点**
+（`AmneziaWG: 60` / `MASQUE_H2: 14` / `MASQUE_H3: 28`）；仓库自带 `admin/ips.json` 的
+AmneziaWG 额外含一个不带端口的 `engage.cloudflareclient.com` 条目（与该块 4 个端口交叉展开），
+走在线配置时是 **106 个节点**（`AmneziaWG: 64` / `MASQUE_H2: 14` / `MASQUE_H3: 28`）。
+当前生效的数量可直接看公开 JSON 统计接口 `GET /stats`（它始终统计基础 IPv4 配置）。
 
 `ips` 的每个条目既可以是普通 IP（如 `162.159.198.1`，原样使用），也可以是 IPv4 CIDR（如
 `162.159.192.0/24`）：CIDR 条目在**每次请求 `/sub` 时**于该网段内随机取 1 个主机地址（prefix ≤ 30
@@ -178,17 +193,41 @@ WARP 系合计 **98 个节点**。缺省端口：AmneziaWG `2408`、MASQUE `443`
 （IP 外层、端口内层）；端口部分非法的条目（如 `host:abc`、`host:70000`、`host:`）按「没有显式端口」
 处理，照旧与 `ports` 展开。CIDR 条目也可以带端口（如 `162.159.192.0/24:4500`）：随机取到的 IP +
 固定 4500，同样只算 1 个节点。这条规则对 YAML 订阅、小火箭订阅、`/stats` 统计**完全一致**
-（`expandEndpoints` 与 `统计节点数` 共用同一套判定）：例如上游 `ips.json` 在 AmneziaWG 的 14 个 CIDR
-之后再加一个带端口的域名条目、在 MASQUE 的 4 个 IP 之后再加一个 `211.47.66.131:50044`，
-节点数就是 `AmneziaWG: 14×3+1 = 43`、`MASQUE_H2: 4×7+1 = 29`、`MASQUE_H3: 29`、`total: 101`
-（内置默认配置不含带端口条目，仍是 98 个节点）。
+（`expandEndpoints` 与 `统计节点数` 共用同一套判定）：例如仓库 `admin/ips.json` 的 AmneziaWG 为
+15 个 CIDR + 不带端口的 `engage.cloudflareclient.com`（共 16 个条目，全部与 4 个端口交叉），
+而 `MASQUE_H2` / `MASQUE_H3` 都为纯 IP / CIDR 条目，节点数就是 `AmneziaWG: 16×4 = 64`、
+`MASQUE_H2: 2×7 = 14`、`MASQUE_H3: 4×7 = 28`、`total: 106`
+（内置 `CFG.endpoints` 不含该域名条目，是 102 个节点）。
+
+**IPv6 补充节点（按订阅请求来源 IP 决定）**：`ips.json` 的协议块新增可选的 `ipv6s` 字段（字符串数组），
+端口直接复用该协议原有的 `ports` 字段：
+
+- `/sub` 会按来源 IP 判断：优先 `CF-Connecting-IP`，缺失时回退 `X-Forwarded-For` 首项 / `X-Real-IP`；
+  仅当来源是合法 IPv6 字面量时，在**该协议 IPv4 节点之后**追加 `ipv6s × ports` 的补充节点，
+  YAML 与 Shadowrocket 小火箭两条分支一致。
+- 来源是 IPv4、请求头缺失或非法时完全不读取 `ipv6s` 字段，输出与以前逐字节一致（不含 `2606:` 端点）。
+- 命名沿用同协议连续序号（IPv4 在前、IPv6 在后）：内置配置下 IPv6 请求会得到
+  `AmneziaWG-61..68`、`MASQUE_H2-15..28`、`MASQUE_H3-29..56`，共追加 50 个节点；
+  总数 152（`AmneziaWG: 68` / `MASQUE_H2: 28` / `MASQUE_H3: 56`），非 IPv6 请求仍是 102。
+  仓库在线 `admin/ips.json` 下 IPv4 请求 106、IPv6 请求 156（`AmneziaWG: 72` / `MASQUE_H2: 28` / `MASQUE_H3: 56`）。
+- `ipv6s` 里的 CIDR 每次生成订阅时随机取地址（`/128` 原样使用，避开全零主机位）；非法 IPv6 条目跳过。
+  远程旧 `ips.json` 的协议块没有 `ipv6s` 字段时，该协议不追加 IPv6 节点（不回填内置 ipv6s，向后兼容）。
+- **IPv6 导出格式合法**：合法 IPv6 端点统一规范化为 RFC 5952 文本（小写、去前导零、最长零段压缩为 `::`、
+  去掉方括号；对象写法 `{"ip":"[2001:db8::1]"}` 也按同一规则处理），YAML 与小火箭两条分支输出一致。
+  mihomo YAML 的 `server` 对以冒号开头/结尾的 IPv6（`::`、`::1`、`2001:db8::`）加双引号（否则被当成映射分隔符），
+  对规范形仍为「纯数字 + 单冒号」的 IPv6（如 `1:2:3:4:5:6:7:8`）也加双引号（避免 YAML 1.1 解析器误判为六十进制整数），
+  其余 IPv6 与 IPv4/域名保持裸写；Shadowrocket 链接里的 IPv6 host 始终单层 `[...]` 包裹。
+- 当前内置与 `admin/ips.json` 的 IPv6 内容来自验证报告的候选来源（本机无 IPv6 出口，未逐项实测）：
+  - `AmneziaWG.ipv6s`：`2606:4700:d0::/48`、`2606:4700:d1::/48`（复用 4 端口）
+  - `MASQUE.ipv6s`（H3）：`2606:4700:103::1`、`2606:4700:103::2`、`2606:4700:104::1`、`2606:4700:104::2`（复用 7 端口）
+  - `MASQUE_H2.ipv6s`：`2606:4700:103::/48`、`2606:4700:104::/48`（复用 7 端口）
 
 策略组共 **3 个**（分组名以 emoji 开头，便于在客户端里一眼区分用途）：
 
 | 分组 | 类型 | 内容 |
 | --- | --- | --- |
-| `🚀 节点选择` | `select` | `⚡ 自动选择` + 全部 98 个 WARP 节点 + `DIRECT`（共 100 项） |
-| `⚡ 自动选择` | `url-test` | 全部 98 个 WARP 节点（`interval: 150`、`tolerance: 50`、`url: https://www.gstatic.com/generate_204`） |
+| `🚀 节点选择` | `select` | `⚡ 自动选择` + 全部 102 个 WARP 节点 + `DIRECT`（共 104 项） |
+| `⚡ 自动选择` | `url-test` | 全部 102 个 WARP 节点（`interval: 150`、`tolerance: 50`、`url: https://www.gstatic.com/generate_204`） |
 | `🏠 落地选择` | `select` | `🚀 节点选择` + 全部 VPN Gate 落地节点（最多 24 个），**默认第一项是 `🚀 节点选择`**（不套落地） |
 
 `rules:` 里 `RULE-SET,proxy-domain,...` 与兜底 `MATCH,...` 指向 `🏠 落地选择`，其余规则不变
@@ -264,8 +303,8 @@ YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染�
 | POST | `/api/subtoken/reset` | 是 | 重新生成订阅 token |
 | POST | `/api/reg` | 是 | 注册凭证（`stage`: `wg` / `masque` / `all`） |
 | GET | `/api/keys` | 是 | 导出完整凭证（**唯一含私钥的接口**） |
-| GET | `/sub?token=...` | token | 订阅配置；token 缺失/错误一律 404，不返回任何提示。按请求 UA 分流：UA 小写包含 `shadowrocket` 返回小火箭订阅（`wg://` / `masque://` 链接的 Base64 列表，`text/plain`），其余 UA 返回 mihomo YAML |
-| GET | `/stats` | 否 | 公开统计（免鉴权、不读 KV）：实时拉取 `ips.json`（透传访问者请求的 `User-Agent`，请求未带 UA 时不主动设置）后返回 JSON，示例 `{"ok":true,"AmneziaWG":42,"MASQUE_H2":28,"MASQUE_H3":28,"total":98}` —— `AmneziaWG` / `MASQUE_H2` / `MASQUE_H3` 为各协议节点数（字段名即协议原名），`total` 为合计（`application/json; charset=utf-8`、`Cache-Control: no-store`）；`/api/stats` 为同义别名，只接受 GET / HEAD（HEAD 同头无正文），其它方法 405 |
+| GET | `/sub?token=...` | token | 订阅配置；token 缺失/错误一律 404，不返回任何提示。按请求 UA 分流：UA 小写包含 `shadowrocket` 返回小火箭订阅（`wg://` / `masque://` 链接的 Base64 列表，`text/plain`），其余 UA 返回 mihomo YAML；来源 IP 为 IPv6（优先 `CF-Connecting-IP`，缺失回退 `X-Forwarded-For` 首项 / `X-Real-IP` 判定）时追加各协议 `ipv6s` 补充节点，否则保持原 IPv4 输出不变 |
+| GET | `/stats` | 否 | 公开统计（免鉴权、不读 KV）：实时拉取 `ips.json`（透传访问者请求的 `User-Agent`，请求未带 UA 时不主动设置）后返回 JSON，示例 `{"ok":true,"AmneziaWG":60,"MASQUE_H2":14,"MASQUE_H3":28,"total":102}` —— `AmneziaWG` / `MASQUE_H2` / `MASQUE_H3` 为各协议节点数（字段名即协议原名），`total` 为合计（`application/json; charset=utf-8`、`Cache-Control: no-store`）；`/api/stats` 为同义别名，只接受 GET / HEAD（HEAD 同头无正文），其它方法 405 |
 | GET | `/admin` | 是 | 301 → `/admin/` |
 | GET | `/admin/*` | 是 | 反代 `ADMIN_RAW_BASE` 的静态资源（缓存 300s） |
 
@@ -334,7 +373,7 @@ token = md5(md5(ADMIN + host + UA) + String(Date.now()))   // 32 位小写 hex
 9. **FlClash 0.9.6+（Concord 内核）暂不兼容落地节点**。VPN Gate 发的是 **X.509 v1** 客户端证书，
    Concord 的 TLS 路径会报 `UnsupportedCertVersion` 并把全部落地节点 set aside，
    表现就是落地分组里只剩 `🚀 节点选择`——这属于内核兼容性问题，**不是订阅本身有问题**
-   （同一份配置用 mihomo v1.19.35 `-t` 校验通过，122 个节点全部被接受）。
+   （同一份配置用 mihomo v1.19.35 `-t` 校验通过，126 个节点全部被接受）。
    在 Concord 修复前请用 mihomo 内核客户端（Clash Verge Rev / Clash Party / FlClash ≤ 0.9.5）。
    另外内核最低版本要求为 **v1.19.25**（`type: openvpn` 自该版本引入，低版本会拒绝整份配置），
    建议 **≥ v1.19.29**。
