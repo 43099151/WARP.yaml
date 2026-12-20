@@ -1386,6 +1386,17 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
     height: 13px;
 }
 
+/* 英文副标：与中文标签同行、视觉更弱化（Public Key / Private Key） */
+.key-label-en {
+    color: var(--faint);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    line-height: 1;
+    white-space: nowrap;
+}
+
 .key-actions {
     display: flex;
     align-items: center;
@@ -1428,12 +1439,6 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
     cursor: not-allowed;
 }
 
-.mini-btn.is-active {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--accent);
-}
-
 .mini-btn.is-copied {
     border-color: transparent;
     background: var(--ok-soft);
@@ -1458,11 +1463,6 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
     overflow: hidden;
     text-overflow: ellipsis;
     transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
-}
-
-.key-value.is-masked {
-    color: var(--muted);
-    letter-spacing: 0.01em;
 }
 
 .key-value.is-empty {
@@ -2935,6 +2935,12 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
 @media (max-width: 350px) {
     .topbar-link {
         display: none;
+    }
+
+    /* 极窄屏收一点英文副标，避免标签行与操作按钮互相挤压 */
+    .key-label-en {
+        font-size: 9px;
+        letter-spacing: 0;
     }
 }
 
