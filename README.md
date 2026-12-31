@@ -102,40 +102,16 @@
 
 除了内置的 VPN Gate 落地节点，管理面板还支持自己添加**链式落地代理**（SOCKS5 / HTTP / HTTPS 代理）：
 在「链式管理」面板点「添加代理」，可以**自定义代理**（填名称、协议、服务器、端口、可选用户名密码）
-或从 **CM 代理池**（项目自有代理列表仓库）里挑选已通过验证的代理一键添加。链式落地节点会渲染成标准 mihomo
-`socks5` / `http` 节点（HTTPS 代理写成 `http` + `tls: true` + `skip-cert-verify: true`，**跳过证书校验**，
-并强制 `alpn: ["http/1.1"]` 只协商 HTTP/1.1，避免客户端回落到 h2 导致连不上），
-统一带 `dialer-proxy: "🚀 节点选择"`（先经 WARP 再走落地代理），并按添加顺序排进「🏠 落地选择」分组。
-
-- 添加前必须通过代理可用性验证：经代理 CONNECT `www.iplocate.io:443` 并查询出口 IP，验证不通过不允许写入；
-  `/api/check` 验证成功时会签发一个短期**验证凭据**（`verifyToken`，HMAC-SHA256，绑定 `协议 / 地址 / 端口 / 用户名 / 密码`，
-  签名原文用 JSON 数组编码避免分隔符歧义，15 分钟内有效），添加时带上它可免于重复验证；**没有、无效或已过期的凭据一律由后端重新验证**，
-  `source` 字段只影响节点命名（自定义用 `name`，CM 代理池用 `baseName` 自动编号），不再决定是否跳过验证；
-- 节点名全局唯一：不得与已有链式节点重名，也不得撞上 WARP 节点名（`AmneziaWG-N` / `MASQUE_H2-N` / `MASQUE_H3-N`）、
-  VPN Gate 落地节点名（`*-住宅-N` / `*-机房-N`）或 mihomo 保留名（`🚀 节点选择` 等）；
-- 同一 `协议 + 地址 + 端口 + 用户名` 的代理只允许保存一次；IPv6 地址统一按规范化形态保存
-  （小写、去前导零、最长零段压缩为 `::`，如 `2001:0DB8:0:0:0:0:0:1` 与 `2001:db8::1` 视为同一个地址），
-  因此换一种等价写法无法绕过查重；内嵌 IPv4 的 IPv6 字面量（如 `::ffff:1.2.3.4`）会被统一存成十六进制形态
-  （`::ffff:102:304`），地址语义与连接目标不变；
-- CM 代理池条目的节点名由后端自动编号：`<国旗> <中文国名>-<协议大写>-<序号>`（如 `🇺🇸 美国-HTTP-1`），
-  同前缀从 1 开始递增、空洞不复用（已有 -1、-3 时新增 -4）；
-- 用户名与密码要么都填、要么都留空（只填一个会被前后端同时拒绝）；
-- **可用性测试**：单个节点的测试失败会自动重试，**最多尝试 3 次**（任一次成功即判可用，三次都失败才判定不可用），
-  避免网络波动或单次丢包误判；重试间隔会显示在状态里（`测试中（2/3）…`）；
-- **首次打开自动测试 + 5 分钟缓存**：第一次进入管理面板时，对还没有有效缓存的节点自动执行一次测试，
-  结果（可用 / 不可用）记在浏览器 `localStorage`（`warp.chain.test.cache.v1`）**5 分钟**内有效；
-  刷新或再次进入时，缓存仍在有效期内的节点直接展示缓存结果并跳过测试，过期或没有缓存的节点重新测试；
-  手动「测试」与「全部测试」的结果同样会刷新缓存，删除节点会同时清掉它的缓存；
-- **拖拽排序**：在面板里拖动节点卡片即可调整顺序（卡片左侧手柄是拖动提示，按下「测试 / 删除」按钮不会触发拖拽），
-  松手后顺序立即保存到 `chain:nodes:v1` 的数组顺序，订阅 YAML 的 `proxies:` 与「🏠 落地选择」分组随之按新顺序输出。
+或从 **CM 代理池**（项目自有代理列表仓库）里挑选已通过验证的代理一键添加。
 
 ### ❓ 常见问题
 
 - **提示「注册服务暂时不可用，请稍后重试」**：上游注册服务偶发不可用或被限流（`error code: 1015`），
   等一会儿再点一次即可；面板里会显示本次已尝试的次数，方便判断是否真的发出过请求。
-- **只能看到登录框、样式全没了**：管理面板的页面/样式/脚本是从 `ADMIN_RAW_BASE` 反代下来的，
-  raw 拉不到时就只剩内置的精简登录页（依然能登录，接口可用 curl 调）。确认仓库是公开的，
-  或把 `ADMIN_RAW_BASE` 改成你自己的仓库地址。
+- **打开 `/` 显示「管理登录页加载失败」（502）或面板样式全没了**：登录页与管理面板的页面/样式/脚本
+  都是从 `ADMIN_RAW_BASE` 反代下来的，raw 拉不到时 `/` 会直接返回 502 报错页（不再提供内置精简登录页），
+  报错页会给出当前源地址、失败原因和换源步骤。按提示确认仓库公开、`admin/` 路径正确，
+  或在 Cloudflare 环境变量（`wrangler.toml` 的 `[vars]`）里把 `ADMIN_RAW_BASE` 换成可访问的仓库源后重试。
 - **登录一直 401 / 429**：401 是密码错，429 是失败太多被限流 10 分钟。
 - **订阅返回 404**：`token` 不对（或刚被重置过），回面板重新复制链接。
 
@@ -160,7 +136,7 @@
 ```
 _worker.js         后端唯一入口（Worker 与 Pages 高级模式共用），含 mihomo 订阅模板
 wrangler.toml      Workers 部署配置（KV 绑定 + 默认环境变量）
-admin/login.html   登录页（反代自 ADMIN_RAW_BASE，拉不到时回退内置精简版）
+admin/login.html   登录页（反代自 ADMIN_RAW_BASE，拉不到时返回 502 报错页）
 admin/index.html   管理面板
 admin/app.css      面板与登录页共用样式
 admin/app.js       面板逻辑（原生 JS）
@@ -372,10 +348,13 @@ YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染�
   读取直连 KV（不进 300s 内存缓存）、写入立即生效；只读路径（`GET /api/chain`、`/sub`）对 KV 缺失 / JSON 损坏 /
   读失败按空列表容错；写路径（`POST /api/chain`、`PATCH /api/chain`、`DELETE /api/chain`）遇到 KV 读失败或已有数据损坏会返回 500、
   拒绝写入，避免把存量节点覆盖或清空。
-- **验证**：`POST /api/check` 与添加前校验共用同一实现——经代理 CONNECT `www.iplocate.io:443`，
-  用内置 TLS 客户端（TLS 1.3 / 1.2，支持 AES-GCM 与 ChaCha20-Poly1305）握手后 `GET /api/lookup`
+- **验证**：`POST /api/check` 与添加前校验共用同一实现——经代理 CONNECT `speed.cloudflare.com:443`，
+  用内置 TLS 客户端（TLS 1.3 / 1.2，支持 AES-GCM 与 ChaCha20-Poly1305）握手后 `GET /meta`
+  （带请求头 `Host: speed.cloudflare.com`、`Referer: https://speed.cloudflare.com/`、`Accept: application/json`）
   取出口 IP / 国家 / 城市，超时 12 秒；HTTPS 代理连接显式 `insecure: true` **跳过证书校验**
-  （`acceptCertificate` 本来也不校验证书链）。返回 `{success, ip, country, countryCode, city, responseTime, error}`，
+  （`acceptCertificate` 本来也不校验证书链）。返回 `{success, ip, country, countryCode, city, meta, responseTime, error}`：
+  `ip` 来自 `/meta` 的 `clientIp`，`country` 与 `countryCode` 均来自 `country`（两位国家码，`countryCode` 转大写），
+  `city` 来自 `city`（缺失时回退 `colo.city`）；`meta` 成功时为 Cloudflare `/meta` 返回的完整 JSON 对象，失败时为 `null`。
   失败同样 HTTP 200（`success: false` + 可读 `error`），只有请求体非法才返回 400 `{ok:false, error}`；
   验证成功时额外返回 `verifyToken`（见下）。
 - **添加**：`POST /api/chain` 先做命名 / 去重检查，再做添加前验证：请求体可携带 `verifyToken`
@@ -430,7 +409,7 @@ YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染�
 
 | 方法 | 路径 | 鉴权 | 作用 |
 | --- | --- | --- | --- |
-| GET | `/` | 否 | 登录页（反代 raw，失败回退内置页）；已持有有效会话时 302 → `/admin/` |
+| GET | `/` | 否 | 登录页（反代 raw，失败返回 502 报错页并提示检查/更换 `ADMIN_RAW_BASE`）；已持有有效会话时 302 → `/admin/` |
 | POST | `/api/login` | 否 | `{"password":"..."}`，成功下发 Cookie 并返回 `key` |
 | POST | `/api/logout` | 是 | 清除 Cookie |
 | GET | `/api/status` | 是 | 面板状态（缺订阅 token 时自动创建，幂等） |
@@ -438,7 +417,7 @@ YAML 订阅在生成时同步取一份 VPN Gate 的公共中继列表，渲染�
 | POST | `/api/subtoken/reset` | 是 | 重新生成订阅 token |
 | POST | `/api/reg` | 是 | 注册凭证（`stage`: `wg` / `masque` / `all`） |
 | GET | `/api/keys` | 是 | 导出完整凭证（**唯一含私钥的接口**） |
-| POST | `/api/check` | 是 | 验证链式代理可用性：请求 `{protocol, host, port, username?, password?}`，返回 `{success, ip, country, countryCode, city, responseTime, error}`（失败也 200，请求体非法 400）；验证成功时额外返回 `verifyToken`（HMAC-SHA256，绑定 协议 / 地址 / 端口 / 用户名 / 密码，15 分钟内有效，签发失败为空串） |
+| POST | `/api/check` | 是 | 验证链式代理可用性：请求 `{protocol, host, port, username?, password?}`，返回 `{success, ip, country, countryCode, city, meta, responseTime, error}`（`ip`/`country`/`countryCode`/`city` 取自 `speed.cloudflare.com/meta` 的 `clientIp`/`country`/`country`/`city`，`meta` 成功为 `/meta` 完整 JSON 对象、失败为 `null`；失败也 200，请求体非法 400）；验证成功时额外返回 `verifyToken`（HMAC-SHA256，绑定 协议 / 地址 / 端口 / 用户名 / 密码，15 分钟内有效，签发失败为空串） |
 | GET | `/api/chain` | 是 | 列出全部链式落地节点：`{ok:true, nodes:[...]}` |
 | POST | `/api/chain` | 是 | 添加链式落地节点：自定义 `{source:"custom", name, protocol, host, port, username?, password?, verifyToken?}`；CM 代理池 `{source:"cm", baseName, protocol, host, port, username?, password?, verifyToken?}`（自动编号）。携带有效 `verifyToken` 时免重复验证，**没有 / 无效 / 过期的 `verifyToken` 一律由后端重新执行代理验证**（`source` 只影响命名）；成功 `{ok:true, node}`，冲突 409（`NAME_CONFLICT` / `DUPLICATE_PROXY`），验证失败 400（`CHECK_FAILED`） |
 | PATCH | `/api/chain` | 是 | 重排链式落地节点顺序：请求 `{order:["id1","id2",...]}`（必须是当前全部节点 id 的完整无重复集合），按该顺序写回 `chain:nodes:v1`；成功 `{ok:true, nodes:[...]}`，非法入参 400 `INVALID_ORDER`，集合不完整 / 重复 / 未知 id 409 `ORDER_MISMATCH`，KV 读失败或损坏 500（不覆盖存量） |
@@ -504,8 +483,8 @@ Cloudflare 最终一致机制决定，通常很快）。
 1. **注册依赖上游注册服务的可用性**。上游偶发不可用或被 Cloudflare 限流（`error code: 1015`）；
    代码会在多个入口间随机切换并在入口内降级版本，但仍需要接受偶发失败并重试。
 2. **私钥保存在 KV 里**。`GET /api/keys` 会明文返回私钥，仅限管理员自用导出；请确保 `ADMIN` 足够强，并只在可信网络下调用。
-3. **管理页静态资源依赖 `ADMIN_RAW_BASE`**。仓库未公开或 raw 不可达时，只有内置的精简登录页可用，完整面板加载不出来
-   （登录仍可用，接口可用 curl 调）。
+3. **登录页与管理页静态资源都依赖 `ADMIN_RAW_BASE`**。仓库未公开或 raw 不可达时，登录页和完整面板都加载不出来
+   （`/` 返回 502 报错页提示检查/更换 `ADMIN_RAW_BASE`），请确认仓库公开或改用可访问的源地址。
 4. **订阅 token 没有过期时间**，只随「重置链接」变化；泄露后请立即重置。
 5. **VPN Gate 落地节点是公共中继，不保证可用**。中继由志愿者提供、列表几小时换一批，节点可能随时下线、
    限速、端口不可达或握手被拒（`AUTH_FAILED`）。拉不到列表时改用 KV 里的旧库存兜底（最多 24 个），订阅照常可用；
@@ -525,8 +504,9 @@ Cloudflare 最终一致机制决定，通常很快）。
    在 Concord 修复前请用 mihomo 内核客户端（Clash Verge Rev / Clash Party / FlClash ≤ 0.9.5）。
    另外内核最低版本要求为 **v1.19.25**（`type: openvpn` 自该版本引入，低版本会拒绝整份配置），
    建议 **≥ v1.19.29**。
-10. **链式代理验证依赖 `www.iplocate.io` 与 Cloudflare TCP sockets**。`/api/check` 与自定义代理的添加前校验
-    都要经代理 CONNECT `www.iplocate.io:443` 后查询出口信息，并依赖 Worker 的 `cloudflare:sockets` 能力
+10. **链式代理验证依赖 `speed.cloudflare.com` 与 Cloudflare TCP sockets**。`/api/check` 与自定义代理的添加前校验
+    都要经代理 CONNECT `speed.cloudflare.com:443` 后请求 `GET /meta`（带 `Host: speed.cloudflare.com`、
+    `Referer: https://speed.cloudflare.com/`）查询出口信息，并依赖 Worker 的 `cloudflare:sockets` 能力
     （`connect()`）；CM 代理池条目在面板里验证通过后，添加时会带上 `/api/check` 签发的 `verifyToken` 免重复验证，
     没有、无效或过期的 `verifyToken` 一律由后端重新校验；目标站点不可达、被限流、
     代理不支持 CONNECT / 认证失败 / 超时（12 秒）都会判定为不可用。

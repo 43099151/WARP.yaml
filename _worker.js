@@ -1,4 +1,4 @@
-const Version = '1.0', Build = '2026-12-29 03:42:23';
+const Version = '1.0', Build = '2026-12-30 19:12:11';
 /* =============================================================================
  * WARP订阅管理面板 — WARP -> mihomo 订阅生成（Cloudflare Workers / Pages 单文件后端）
  *
@@ -25,7 +25,7 @@ const Version = '1.0', Build = '2026-12-29 03:42:23';
  *                    VPN Gate 库存（vpngate:pool:v2）与链式节点（chain:nodes:v1）任何情况下都直读 KV
  *
  * 路由
- *   GET  /                    登录页（反代 raw，失败回退内置页）
+ *   GET  /                    登录页（反代 raw，失败返回 502 报错页提示检查/更换 ADMIN_RAW_BASE）
  *   POST /api/login           登录（失败计数为 isolate 级纯内存，不读不写 KV，见第 11.1 节）
  *   POST /api/logout          退出
  *   GET  /api/status          面板状态（自动创建订阅 token）
@@ -4042,434 +4042,113 @@ async function serveAdminAsset(env, url) {
 }
 
 /* ============================================================================
- * 10. 登录页（反代失败时回退内置页）
+ * 10. 登录页报错页（反代 ADMIN_RAW_BASE 失败时返回 502 自包含报错页，无内置登录兜底）
  * ========================================================================== */
 
-function fallbackLoginHtml() {
+/** HTML 文本/属性转义，防止环境变量中的特殊字符注入报错页。 */
+function escapeHtml(value) {
+    return String(value === null || value === undefined ? "" : value)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+/**
+ * 远端登录页拉取失败时的自包含报错页：纯内联 CSS + 原生 HTML（零脚本、零外链、零表单），
+ * 禁用 JS 或源站完全不可达时也能完整阅读与点击重试。
+ * @param {{base: string, isDefaultBase: boolean, reason: "network"|"http", status?: number}} info
+ * @returns {string}
+ */
+function loginOriginErrorHtml({ base, isDefaultBase, reason, status }) {
+    const safeBase = escapeHtml(base);
+    const safeTarget = escapeHtml(`${base}/login.html`);
+    const baseKind = isDefaultBase
+        ? "默认源 DEFAULT_RAW_BASE（未自定义 ADMIN_RAW_BASE）"
+        : "自定义环境变量 ADMIN_RAW_BASE";
+    const reasonText = reason === "http"
+        ? `远端返回 HTTP ${escapeHtml(Number.isFinite(status) ? status : 0)}：源站返回了非 2xx 状态（可能是仓库未公开、分支名错误或目录路径不存在）。`
+        : "网络异常 / 请求失败：无法连接到远端源站（DNS 解析失败、连接超时、连接被重置或当前网络无法访问源站）。";
+
     return `<!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>管理员登录 · WARP.yaml</title>
-<script>
-/* 主题在绘制前确定，避免闪烁：缓存优先，首次加载跟随系统并立即写入缓存。 */
-(function () {
-    "use strict";
-    var KEY = "warp.theme";
-    var root = document.documentElement;
-    var media = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-
-    function isTheme(v) { return v === "light" || v === "dark"; }
-    function readStored() {
-        try { var v = window.localStorage.getItem(KEY); return isTheme(v) ? v : null; } catch (e) { return null; }
-    }
-    function writeStored(t) {
-        try { window.localStorage.setItem(KEY, t); } catch (e) { /* 缓存不可写 */ }
-    }
-    function systemTheme() { return media && media.matches ? "dark" : "light"; }
-
-    function syncControls(theme) {
-        var next = theme === "dark" ? "light" : "dark";
-        var nextLabel = next === "dark" ? "夜间模式" : "日间模式";
-        var buttons = document.querySelectorAll("[data-theme-toggle]");
-        for (var i = 0; i < buttons.length; i++) {
-            var btn = buttons[i];
-            btn.setAttribute("aria-label", "切换到" + nextLabel);
-            btn.setAttribute("title", "切换到" + nextLabel);
-            var label = btn.querySelector("[data-theme-label]");
-            if (label) label.textContent = nextLabel;
-        }
-    }
-    function applyTheme(theme, persist) {
-        if (!isTheme(theme)) return;
-        root.setAttribute("data-theme", theme);
-        root.style.colorScheme = theme;
-        if (persist) writeStored(theme);
-        syncControls(theme);
-    }
-    function toggleTheme() {
-        applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark", true);
-    }
-
-    var initial = readStored();
-    if (!initial) { initial = systemTheme(); writeStored(initial); }
-    applyTheme(initial, false);
-
-    function initTheme() {
-        applyTheme(readStored() || systemTheme(), false);
-        var buttons = document.querySelectorAll("[data-theme-toggle]");
-        for (var i = 0; i < buttons.length; i++) buttons[i].addEventListener("click", toggleTheme);
-        window.addEventListener("storage", function (ev) {
-            if (ev.key !== KEY) return;
-            if (isTheme(ev.newValue)) applyTheme(ev.newValue, false);
-        });
-        if (media) {
-            var onChange = function (ev) {
-                if (readStored()) return;
-                applyTheme(ev.matches ? "dark" : "light", false);
-            };
-            if (media.addEventListener) media.addEventListener("change", onChange);
-            else if (media.addListener) media.addListener(onChange);
-        }
-    }
-
-    function initLogin() {
-        var form = document.getElementById("login-form");
-        var input = document.getElementById("password");
-        var shell = document.getElementById("password-shell");
-        var toggle = document.getElementById("toggle-password");
-        var errBox = document.getElementById("login-error");
-        var errText = document.getElementById("login-error-text");
-        var btn = document.getElementById("login-btn");
-        var btnText = document.getElementById("login-btn-text");
-        if (!form || !input || !btn) return;
-
-        var loading = false;
-
-        function showError(msg) {
-            errText.textContent = msg;
-            errBox.hidden = false;
-            if (shell) shell.classList.add("is-invalid");
-            input.setAttribute("aria-invalid", "true");
-        }
-        function clearError() {
-            errBox.hidden = true;
-            errText.textContent = "";
-            if (shell) shell.classList.remove("is-invalid");
-            input.removeAttribute("aria-invalid");
-        }
-        function setLoading(on) {
-            loading = !!on;
-            btn.disabled = !!on;
-            btn.classList.toggle("is-loading", !!on);
-            btnText.textContent = on ? "正在验证…" : "登录并进入面板";
-            input.readOnly = !!on;
-            if (toggle) toggle.disabled = !!on;
-        }
-
-        if (toggle) {
-            toggle.addEventListener("click", function () {
-                var show = input.type === "password";
-                input.type = show ? "text" : "password";
-                toggle.classList.toggle("is-visible", show);
-                toggle.setAttribute("aria-pressed", show ? "true" : "false");
-                var label = show ? "隐藏密码" : "显示密码";
-                toggle.setAttribute("aria-label", label);
-                toggle.title = label;
-                try { input.focus({ preventScroll: true }); } catch (e) { input.focus(); }
-                var len = input.value.length;
-                try { input.setSelectionRange(len, len); } catch (e) { /* 忽略 */ }
-            });
-        }
-
-        input.addEventListener("input", function () {
-            if (!errBox.hidden) clearError();
-        });
-
-        form.addEventListener("submit", function (ev) {
-            ev.preventDefault();
-            if (loading) return;
-            var password = input.value;
-            if (!password) {
-                showError("请输入管理员密码");
-                input.focus();
-                return;
-            }
-            clearError();
-            setLoading(true);
-
-            fetch("/api/login", {
-                method: "POST",
-                credentials: "same-origin",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ password: password })
-            })
-                .then(function (res) {
-                    return res.json().catch(function () {
-                        return { ok: false, error: "响应解析失败（HTTP " + res.status + "）" };
-                    }).then(function (body) {
-                        return { status: res.status, body: body };
-                    });
-                })
-                .then(function (r) {
-                    if (r.status === 200 && r.body && r.body.ok) {
-                        location.replace("/admin/");
-                        return;
-                    }
-                    if (r.status === 401) showError("密码错误");
-                    else if (r.status === 429) showError((r.body && r.body.error) || "尝试次数过多，请 10 分钟后再试");
-                    else showError((r.body && r.body.error) || ("登录失败（HTTP " + r.status + "）"));
-                    setLoading(false);
-                    input.select();
-                })
-                .catch(function (e) {
-                    showError("网络错误：" + (e && e.message ? e.message : e));
-                    setLoading(false);
-                });
-        });
-
-        if (window.matchMedia && window.matchMedia("(min-width: 721px)").matches) {
-            try { input.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
-        }
-    }
-
-    /* ------------------------------ 页脚版本号 ------------------------------ */
-
-    /* 兜底版本号：/version 拿不到合法版本号时统一显示它（向下兼容旧部署的兜底策略），
-       与页脚节点里的静态初始文本保持一致。 */
-    var DEFAULT_VERSION = "v1.0.0";
-
-    /* 本页的网络请求字面量只保留登录那一处，版本请求统一走这个别名。 */
-    var request = (typeof window.fetch === "function") ? window.fetch.bind(window) : null;
-
-    /**
-     * 把三段式版本串（形如 "1.0.20261227160310"）压缩成可展示的短版本号：
-     * 前两段原样保留，第三段（时间戳）只取前 8 位数字，前面加 v。
-     * 例："1.0.20261227160310" -> "v1.0.20261227"。
-     * 正则刻意不用反斜杠转义写法（本文件里这段代码位于模板字符串内）。
-     * @param {*} raw 接口返回的 Version 值（期望是字符串）
-     * @returns {string} 合法时返回形如 "v1.0.20261227" 的文本；否则返回空串
-     */
-    function shortVersion(raw) {
-        if (typeof raw !== "string") return "";
-        var parts = /^([0-9]+)[.]([0-9]+)[.]([0-9]+)$/.exec(raw);
-        if (!parts) return "";
-        var build = parts[3];
-        if (build.length < 8) return "";
-        return "v" + parts[1] + "." + parts[2] + "." + build.slice(0, 8);
-    }
-
-    /**
-     * 写入页脚版本号文本节点：只写版本号本身（textContent），空值回落到兜底版本号。
-     * 版本号锚点里现在是「图标 + 版本文本」，只能写内层 #foot-version-text，
-     * 写锚点本身会把图标冲掉；该节点缺失时回落到锚点本身，保证版本号仍然可见。
-     */
-    function showVersion(text) {
-        var node = document.getElementById("foot-version-text") || document.getElementById("foot-version");
-        if (node) node.textContent = text || DEFAULT_VERSION;
-    }
-
-    /**
-     * 读取公开版本接口（GET /version）刷新页脚版本号节点。
-     * 拿到合法版本号时显示压缩后的短版本号；其余一切情况（非 2xx / res.ok 为假 /
-     * json 解析失败 / body 为空 / Version 缺失、null、非字符串、格式非法 /
-     * 时间戳不足 8 位 / 网络拒绝 / 同步抛错）统一显示兜底版本号 v1.0.0，
-     * 不抛未捕获异常、不影响登录。
-     */
-    function loadVersion() {
-        /* 先复位为兜底版本号，避免复用本函数时残留上一次的旧值。 */
-        showVersion(DEFAULT_VERSION);
-        if (!request) return;
-        try {
-            request("/version", {
-                method: "GET",
-                credentials: "same-origin",
-                cache: "no-store"
-            }).then(function (res) {
-                if (!res || !res.ok) return null;
-                return res.json().catch(function () { return null; });
-            }).then(function (body) {
-                showVersion(body ? shortVersion(body.Version) : "");
-            }).catch(function () {
-                /* 网络异常：回落到兜底版本号 */
-                showVersion(DEFAULT_VERSION);
-            });
-        } catch (e) {
-            /* 同步抛错：回落到兜底版本号，不影响登录 */
-            showVersion(DEFAULT_VERSION);
-        }
-    }
-
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", function () { initTheme(); initLogin(); loadVersion(); });
-    } else {
-        initTheme();
-        initLogin();
-        loadVersion();
-    }
-})();
-<\/script>
+<title>管理登录页加载失败 · 远端 ADMIN_RAW_BASE 拉取失败</title>
 <style>
-:root,html[data-theme="light"]{color-scheme:light;--bg:#f1ede4;--surface:#fffdf8;--surface-2:#f8f3e9;--surface-3:#eee8dc;--ink:#151a20;--ink-2:#3a454f;--muted:#535e68;--faint:#5f6a74;--line:#e4dccd;--line-strong:#cdc3b1;--accent:#bf4515;--accent-strong:#9f350c;--accent-soft:rgba(191,69,21,.10);--accent-glow:rgba(191,69,21,.28);--on-accent:#fffaf5;--danger:#b3261e;--danger-text:#9e1c15;--danger-soft:rgba(179,38,30,.09);--grid:rgba(21,26,32,.045);--glow:rgba(255,166,104,.20);--shadow:0 28px 70px -40px rgba(52,34,12,.42);--brand-bg:#151a20;--brand-fg:#fffaf5;--font:"Inter","SF Pro Text",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;--mono:"JetBrains Mono",ui-monospace,"Cascadia Mono",Consolas,monospace}
-html[data-theme="dark"]{color-scheme:dark;--bg:#0b0f14;--surface:#11171e;--surface-2:#161e27;--surface-3:#1d2732;--ink:#eef3f6;--ink-2:#c9d3db;--muted:#9aa8b5;--faint:#7f8fa0;--line:rgba(255,255,255,.085);--line-strong:rgba(255,255,255,.16);--accent:#ff7f4d;--accent-strong:#ff9a70;--accent-soft:rgba(255,127,77,.13);--accent-glow:rgba(255,127,77,.30);--on-accent:#1d0c05;--danger:#ff7b72;--danger-text:#ff9b94;--danger-soft:rgba(255,123,114,.12);--grid:rgba(255,255,255,.032);--glow:rgba(255,127,77,.10);--shadow:0 34px 80px -40px rgba(0,0,0,.82);--brand-bg:#f4efe5;--brand-fg:#151a20}
-*,*::before,*::after{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%}
-html,body{margin:0;padding:0}
-body{min-height:100vh;color:var(--ink);font-family:var(--font);font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;background-color:var(--bg);background-image:radial-gradient(1000px 520px at 82% -12%,var(--glow),transparent 64%),linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:auto,48px 48px,48px 48px;background-attachment:fixed}
-button,input{font-family:inherit}
-button{-webkit-tap-highlight-color:transparent}
-:where(a,button,[tabindex]):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-::selection{background:var(--accent);color:var(--on-accent)}
-a{color:var(--accent)}
-[hidden]{display:none!important}
-.icon{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
-.icon-fill{fill:currentColor;stroke:none}
-.skip-link{position:fixed;left:16px;top:-80px;z-index:300;padding:10px 14px;border-radius:10px;background:var(--ink);color:var(--bg);font-size:13px;font-weight:600;text-decoration:none;transition:top .16s ease}
-.skip-link:focus{top:12px}
-.page{display:flex;flex-direction:column;justify-content:center;gap:16px;width:100%;max-width:1120px;min-height:100vh;margin:0 auto;padding:16px 20px 26px}
-.top{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;max-width:460px;min-height:44px;margin:0 auto}
-.brand{display:inline-flex;align-items:center;gap:10px;color:var(--ink);text-decoration:none;min-width:0}
-.brand-mark{position:relative;display:grid;place-items:center;width:34px;height:34px;flex:none;border-radius:10px;background:var(--brand-bg);color:var(--brand-fg);overflow:hidden}
-.brand-mark::after{content:"";position:absolute;right:-7px;top:-7px;width:16px;height:16px;border-radius:50%;background:var(--accent);opacity:.9}
-.brand-mark svg{position:relative;z-index:1;width:21px;height:21px;display:block}
-.brand-word{font-family:var(--mono);font-size:16.5px;font-weight:700;letter-spacing:-.03em;line-height:1;white-space:nowrap}
-.brand-word em{font-style:normal;font-weight:600;color:var(--accent)}
-.top-actions{display:flex;align-items:center;gap:8px}
-.icon-link{display:grid;place-items:center;width:40px;height:40px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--muted);text-decoration:none;transition:background .15s ease,color .15s ease,border-color .15s ease}
-.icon-link:hover{border-color:var(--line-strong);background:var(--surface-2);color:var(--ink)}
-.icon-link .icon{width:17px;height:17px}
-.theme-toggle{display:inline-flex;align-items:center;gap:7px;height:40px;padding:0 13px 0 11px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink-2);font-size:12.5px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease}
-.theme-toggle:hover{border-color:var(--line-strong);background:var(--surface-2);color:var(--ink)}
-.theme-toggle .icon{width:17px;height:17px}
-.theme-toggle .icon-sun{display:none}
-html[data-theme="dark"] .theme-toggle .icon-sun{display:block}
-html[data-theme="dark"] .theme-toggle .icon-moon{display:none}
-.card{width:100%;max-width:460px;margin:0 auto;padding:34px 32px 24px;border:1px solid var(--line);border-radius:24px;background:var(--surface);box-shadow:var(--shadow)}
-.eyebrow{display:flex;align-items:center;gap:8px;margin-bottom:14px;color:var(--accent);font-family:var(--mono);font-size:10.5px;font-weight:650;letter-spacing:.16em;line-height:1;text-transform:uppercase}
-.eyebrow::before{content:"";width:18px;height:1.5px;border-radius:2px;background:currentColor}
-.card h1{margin:0 0 8px;font-size:29px;font-weight:750;line-height:1.22;letter-spacing:-.03em;color:var(--ink)}
-.lede{margin:0 0 24px;color:var(--muted);font-size:14px;line-height:1.65}
-.field-label{display:block;margin-bottom:8px;color:var(--ink-2);font-size:13px;font-weight:650}
-.input-shell{position:relative}
-.input-shell .field-icon{position:absolute;left:15px;top:50%;width:18px;height:18px;color:var(--faint);transform:translateY(-50%);pointer-events:none;transition:color .15s ease}
-.input-shell input{display:block;width:100%;height:52px;padding:0 52px 0 44px;border:1px solid var(--line-strong);border-radius:13px;background:var(--surface-2);color:var(--ink);font-size:15px;outline:none;transition:border-color .15s ease,background .15s ease,box-shadow .15s ease}
-.input-shell input::placeholder{color:var(--faint)}
-.input-shell input:hover{border-color:var(--muted)}
-.input-shell input:focus{border-color:var(--accent);background:var(--surface);box-shadow:0 0 0 4px var(--accent-soft)}
-.input-shell:focus-within .field-icon{color:var(--accent)}
-.input-shell.is-invalid input{border-color:var(--danger);box-shadow:0 0 0 4px var(--danger-soft)}
-.input-shell.is-invalid .field-icon{color:var(--danger-text)}
-.input-action{position:absolute;right:6px;top:50%;display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:10px;background:transparent;color:var(--muted);cursor:pointer;transform:translateY(-50%);transition:background .15s ease,color .15s ease}
-.input-action:hover{background:var(--surface-3);color:var(--ink)}
-.input-action .icon{width:18px;height:18px}
-.input-action .icon-eye-off{display:none}
-.input-action.is-visible .icon-eye{display:none}
-.input-action.is-visible .icon-eye-off{display:block}
-.form-error{display:flex;align-items:flex-start;gap:7px;margin-top:10px;color:var(--danger-text);font-size:12.5px;line-height:1.5}
-.form-error .icon{width:15px;height:15px;margin-top:1.5px}
-.btn-auth{display:inline-flex;align-items:center;justify-content:center;gap:9px;width:100%;height:52px;margin-top:18px;padding:0 18px;border:0;border-radius:13px;background:var(--accent);color:var(--on-accent);font-size:15px;font-weight:650;line-height:1;cursor:pointer;box-shadow:0 12px 26px -14px var(--accent-glow);transition:background .15s ease,transform .15s ease,box-shadow .15s ease,opacity .15s ease}
-.btn-auth:hover:not(:disabled){background:var(--accent-strong);transform:translateY(-1px)}
-.btn-auth:active:not(:disabled){transform:translateY(0)}
-.btn-auth:disabled{opacity:.78;cursor:progress}
-.btn-auth .arrow{width:18px;height:18px;transition:transform .15s ease}
-.btn-auth:hover:not(:disabled) .arrow{transform:translateX(3px)}
-.btn-auth .spinner,.btn-auth.is-loading .arrow{display:none}
-.btn-auth.is-loading .spinner{display:inline-block}
-.spinner{display:inline-block;width:16px;height:16px;flex:none;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .75s linear infinite}
-@keyframes spin{to{transform:rotate(360deg)}}
-.foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin:22px 0 0;color:var(--faint);font-size:11.5px;line-height:1.5}
-.foot-lock{display:inline-flex;align-items:center;gap:5px;min-height:22px}
-.foot-lock .icon{width:14px;height:14px}
-.foot-links{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px;min-height:22px}
-.foot-tg,.foot-version{display:inline-flex;align-items:center;gap:5px;min-height:22px;color:var(--faint);text-decoration:none;transition:color .15s ease,background .15s ease}
-.foot-tg{width:22px;height:22px;flex:none;justify-content:center;border-radius:6px}
-.foot-tg:hover,.foot-tg:focus-visible{color:var(--ink);background:var(--surface-2)}
-.foot-tg .icon{width:13px;height:13px}
-.foot-version{font-weight:600}
-.foot-version:hover,.foot-version:focus-visible{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
-.foot-version .icon{width:15px;height:15px}
-.foot-version-text{font-family:var(--mono);font-variant-numeric:tabular-nums;letter-spacing:.01em;white-space:nowrap}
-@media (max-width:560px){
-.page{padding:12px 14px 20px;gap:12px}
-.card{padding:26px 20px 20px;border-radius:20px}
-.card h1{font-size:25px}
-.input-shell input{height:50px;padding-left:42px;font-size:16px}
-.btn-auth{height:50px;margin-top:16px}
-}
-@media (prefers-reduced-motion:reduce){
-*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
-}
+:root{color-scheme:light;--bg:#f4f6fb;--card:#ffffff;--text:#1c2333;--muted:#5a6478;--line:#e2e8f0;--accent:#2563eb;--accent-hover:#1d4ed8;--accent-soft:#eff6ff;--danger:#b91c1c;--danger-soft:#fef2f2;--danger-line:#fecaca;--warn-bg:#fffbeb;--warn-line:#fde68a;--warn-text:#92400e;--code-bg:#f1f5f9}
+@media (prefers-color-scheme: dark){:root{color-scheme:dark;--bg:#0f172a;--card:#1e293b;--text:#e2e8f0;--muted:#94a3b8;--line:#334155;--accent:#60a5fa;--accent-hover:#93c5fd;--accent-soft:#172554;--danger:#fca5a5;--danger-soft:#2a1618;--danger-line:#7f1d1d;--warn-bg:#2a2110;--warn-line:#854d0e;--warn-text:#fcd34d;--code-bg:#0f172a}}
+*{box-sizing:border-box}
+body{margin:0;padding:32px 16px;min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--text);font:15px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.card{width:100%;max-width:760px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:32px;box-shadow:0 10px 30px rgba(15,23,42,.08)}
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;background:var(--danger-soft);color:var(--danger);border:1px solid var(--danger-line);font-size:12px;font-weight:600;letter-spacing:.02em}
+h1{margin:14px 0 6px;font-size:24px;line-height:1.35}
+h2{margin:24px 0 10px;font-size:16px}
+.lead{margin:0 0 20px;color:var(--muted)}
+.code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em;background:var(--code-bg);padding:1px 5px;border-radius:4px;word-break:break-all}
+.detail{margin:0;padding:16px;border:1px solid var(--line);border-radius:10px;background:var(--code-bg)}
+.row{margin:0 0 10px}
+.row:last-child{margin-bottom:0}
+.row dt{font-weight:600;color:var(--muted);font-size:13px;margin-bottom:2px}
+.row dd{margin:0}
+.val{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;word-break:break-all;background:var(--card);display:inline-block;padding:2px 8px;border:1px solid var(--line);border-radius:6px}
+.kind{display:inline-block;margin-top:4px;font-size:12px;color:var(--muted)}
+.reason{color:var(--danger);font-weight:500}
+.why{margin:18px 0 0;padding:14px 16px;border-radius:10px;background:var(--warn-bg);border:1px solid var(--warn-line);color:var(--warn-text);font-size:14px}
+ol{margin:0;padding-left:22px}
+li{margin-bottom:10px}
+li:last-child{margin-bottom:0}
+.actions{margin:24px 0 8px;display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+.btn{display:inline-block;padding:10px 22px;border-radius:8px;background:var(--accent);color:#ffffff;font-weight:600;text-decoration:none;font-size:15px}
+.btn:hover,.btn:focus-visible{background:var(--accent-hover);color:#ffffff;outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-color-scheme: dark){.btn,.btn:hover,.btn:focus-visible{color:#0f172a}}
+.hint{margin:0;font-size:13px;color:var(--muted)}
+@media (max-width:560px){.card{padding:22px 18px}h1{font-size:21px}}
 </style>
 </head>
 <body>
+<main class="card">
+    <span class="badge">HTTP 502 · Bad Gateway</span>
+    <h1>管理登录页加载失败</h1>
+    <p class="lead">远端 <code>ADMIN_RAW_BASE</code> 拉取失败，无法从源站获取管理登录页。</p>
 
-<a class="skip-link" href="#login-form">跳到登录表单</a>
-
-<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
-    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol>
-    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 13.2A8.6 8.6 0 1 1 10.8 3.5a7 7 0 0 0 9.7 9.7z"/></symbol>
-    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10.5" width="16" height="10.5" rx="2.2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><path d="M12 14.8v2.4"/></symbol>
-    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
-    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="m3.5 3.5 17 17"/><path d="M10.6 5.7A10.9 10.9 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17.3 17.3 0 0 1-3.2 4.1"/><path d="M6.7 6.8C4 8.8 2.5 12 2.5 12s3.5 6.5 9.5 6.5c1.8 0 3.4-.5 4.8-1.3"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
-    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></symbol>
-    <symbol id="i-github" viewBox="0 0 24 24"><path d="M12 .8C5.7.8.6 5.9.6 12.2c0 5 3.3 9.3 7.8 10.8.6.1.8-.2.8-.6v-2.1c-3.2.7-3.9-1.4-3.9-1.4-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.1.1 1.7 1.2 1.7 1.2 1 1.7 2.7 1.2 3.3.9.1-.7.4-1.2.7-1.5-2.5-.3-5.2-1.3-5.2-5.6 0-1.2.4-2.2 1.1-3-.1-.3-.5-1.4.1-3 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.7.1 3 .7.8 1.1 1.8 1.1 3 0 4.3-2.7 5.3-5.2 5.6.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6a11.4 11.4 0 0 0 7.8-10.8C23.4 5.9 18.3.8 12 .8z"/></symbol>
-    <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7"/><path d="M8 7h9v9"/></symbol>
-    <symbol id="i-alert-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.2"/><path d="M12 16.3h.01"/></symbol>
-    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 21.5s7.8-3.6 7.8-9.8V5.2L12 2.2 4.2 5.2v6.5c0 6.2 7.8 9.8 7.8 9.8z"/><path d="m8.7 11.9 2.3 2.3 4.4-4.6"/></symbol>
-    <symbol id="i-telegram" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></symbol>
-    <symbol id="i-version" viewBox="0 0 24 24"><path d="M12.4 3.2A2 2 0 0 0 11 2.6H4.4a1.9 1.9 0 0 0-1.9 1.9v6.6a1.9 1.9 0 0 0 .55 1.34l8.05 8.05a2.2 2.2 0 0 0 3.12 0l6.28-6.28a2.2 2.2 0 0 0 0-3.12z"/><circle cx="7.6" cy="7.6" r="1.6"/></symbol>
-</svg>
-
-<div class="page">
-    <header class="top">
-        <a class="brand" href="/" aria-label="WARP.yaml 登录页">
-            <span class="brand-mark" aria-hidden="true">
-                <svg viewBox="0 0 24 24"><path d="M4.5 8.5 8 16l4-7 4 7 3.5-7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-            </span>
-            <span class="brand-word">WARP<em>.yaml</em></span>
-        </a>
-        <div class="top-actions">
-            <a class="icon-link" href="https://github.com/CMToolbox/Warp.yaml" target="_blank" rel="noopener noreferrer" aria-label="项目源码（GitHub，新窗口打开）" title="项目源码（GitHub）">
-                <svg class="icon icon-fill" aria-hidden="true"><use href="#i-github"></use></svg>
-            </a>
-            <button class="theme-toggle" type="button" data-theme-toggle aria-label="切换到夜间模式" title="切换到夜间模式">
-                <svg class="icon icon-moon" aria-hidden="true"><use href="#i-moon"></use></svg>
-                <svg class="icon icon-sun" aria-hidden="true"><use href="#i-sun"></use></svg>
-                <span class="theme-label" data-theme-label>夜间模式</span>
-            </button>
+    <dl class="detail">
+        <div class="row">
+            <dt>当前生效的远端源（ADMIN_RAW_BASE）</dt>
+            <dd><span class="val">${safeBase}</span><br><span class="kind">来源：${escapeHtml(baseKind)}</span></dd>
         </div>
-    </header>
+        <div class="row">
+            <dt>请求的目标地址</dt>
+            <dd><span class="val">${safeTarget}</span></dd>
+        </div>
+        <div class="row">
+            <dt>失败原因</dt>
+            <dd class="reason">${reasonText}</dd>
+        </div>
+    </dl>
 
-    <main class="card">
-        <div class="eyebrow">Admin Access</div>
-        <h1>管理员登录</h1>
-        <p class="lede">输入管理员密码，进入订阅控制台。</p>
+    <div class="why">
+        <strong>为什么不提供内置登录框？</strong><br>
+        管理面板的 HTML、CSS、JS 同样从 <code>ADMIN_RAW_BASE</code> 反代。源站不可达时，即使现在能提交密码登录上去，后续也加载不出管理页面。因此这里不再回退到内置精简登录页，本页也不包含任何密码输入框或登录表单。
+    </div>
 
-        <form id="login-form" novalidate>
-            <label class="field-label" for="password">管理员密码</label>
-            <div class="input-shell" id="password-shell">
-                <svg class="icon field-icon" aria-hidden="true"><use href="#i-lock"></use></svg>
-                <input id="password" name="password" type="password" autocomplete="current-password"
-                       placeholder="请输入管理员密码" required aria-describedby="login-error">
-                <button class="input-action" id="toggle-password" type="button"
-                        aria-label="显示密码" aria-pressed="false" title="显示密码">
-                    <svg class="icon icon-eye" aria-hidden="true"><use href="#i-eye"></use></svg>
-                    <svg class="icon icon-eye-off" aria-hidden="true"><use href="#i-eye-off"></use></svg>
-                </button>
-            </div>
+    <h2>如何排查与更换源地址</h2>
+    <ol>
+        <li><strong>检查路径与仓库可见性</strong>：确认 <code>ADMIN_RAW_BASE</code> 指向包含 <code>login.html</code>、<code>index.html</code> 的 <code>admin/</code> 目录，格式如 <code>https://raw.githubusercontent.com/&lt;owner&gt;/&lt;repo&gt;/refs/heads/&lt;branch&gt;/admin</code>；确认仓库是公开的，分支名与目录拼写正确。</li>
+        <li><strong>修改 / 更换环境变量</strong>：前往 Cloudflare Workers / Pages 的「设置 → 环境变量」（或项目 <code>wrangler.toml</code> 的 <code>[vars]</code>）修改或更换 <code>ADMIN_RAW_BASE</code>，保存后重新部署 / 等待配置生效。</li>
+        <li><strong>默认源网络问题</strong>：若当前使用默认源，请检查本机/Cloudflare 节点到 GitHub Raw（<code>raw.githubusercontent.com</code>）的网络连通性；必要时在 <code>ADMIN_RAW_BASE</code> 配置自己的公开镜像仓库或自建源地址。</li>
+        <li><strong>生效后重试</strong>：源站修复或新 <code>ADMIN_RAW_BASE</code> 生效后，点击下方「重新加载 / 重试」；本页响应已禁用缓存（<code>no-store</code>），若仍见旧页面可强制刷新（Ctrl+F5 / Cmd+Shift+R）。</li>
+    </ol>
 
-            <div class="form-error" id="login-error" role="alert" hidden>
-                <svg class="icon" aria-hidden="true"><use href="#i-alert-circle"></use></svg>
-                <span id="login-error-text"></span>
-            </div>
-
-            <button class="btn-auth" id="login-btn" type="submit">
-                <span class="spinner" aria-hidden="true"></span>
-                <span id="login-btn-text">登录并进入面板</span>
-                <svg class="icon arrow" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
-            </button>
-        </form>
-
-        <p class="foot">
-            <span class="foot-lock">
-                <svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>
-                仅限管理员访问
-            </span>
-            <span class="foot-links">
-                <a class="foot-tg" href="https://t.me/CMLiussss" target="_blank" rel="noopener noreferrer" aria-label="CM 技术交流群" title="CM 技术交流群">
-                    <svg class="icon icon-fill" aria-hidden="true"><use href="#i-telegram"></use></svg>
-                </a>
-                <a class="foot-version" id="foot-version" href="https://github.com/CMToolbox/Warp.yaml" target="_blank" rel="noopener noreferrer" title="GitHub 项目地址">
-                    <svg class="icon" aria-hidden="true"><use href="#i-version"></use></svg>
-                    <span class="foot-version-text" id="foot-version-text">v1.0.0</span>
-                </a>
-            </span>
-        </p>
-    </main>
-</div>
-
+    <div class="actions">
+        <a class="btn" href="/">重新加载 / 重试</a>
+        <span class="hint">重试会重新请求上方的目标地址，不会缓存本次失败结果。</span>
+    </div>
+</main>
 </body>
 </html>`;
 }
@@ -4789,7 +4468,7 @@ async function handleStats(env, method = "GET", ua = "") {
  *   - 同一 protocol + host + port + username 的代理只允许添加一次；
  *   - host 为 IPv6 时统一存**规范化形态**（见 normalizeChainHost：小写、去前导零、零段压缩），
  *     去重与验证凭据都按同一形态比较；读 KV 时 normalizeChainNode 会顺带把历史非规范写法归一；
- *   - 添加前必须通过代理可用性验证（经代理 CONNECT www.iplocate.io:443 后查询出口信息），
+ *   - 添加前必须通过代理可用性验证（经代理 CONNECT speed.cloudflare.com:443 后查询出口信息），
  *     或携带由 /api/check 签发且仍在有效期内的验证凭据（verifyToken，见 12.2）；
  *     source 只影响命名，不再决定是否跳过验证。
  * 订阅渲染：YAML 分支里渲染为 mihomo socks5 / http 节点（https => http + tls + skip-cert-verify +
@@ -4810,7 +4489,7 @@ const CHAIN_CHECK_TIMEOUT_MS = 12000;
 const CHAIN_CONNECT_TIMEOUT_MS = 9999;
 const CHAIN_READ_TIMEOUT_MS = 8000;
 const CHAIN_MAX_RESPONSE_BYTES = 96 * 1024;
-const CHAIN_CHECK_TARGET_HOST = "www.iplocate.io";
+const CHAIN_CHECK_TARGET_HOST = "speed.cloudflare.com";
 const CHAIN_CHECK_TARGET_PORT = 443;
 /** mihomo 内置策略组 / 保留名称（链式节点不得与之重名）。 */
 const CHAIN_RESERVED_NAMES = new Set([
@@ -4917,7 +4596,7 @@ function normalizeChainCredentials(usernameRaw, passwordRaw) {
 
 /**
  * 校验 /api/check 请求体里的代理字段。
- * @param {unknown} payload 请求体
+ * @param {Record<string, any>} payload 请求体
  * @returns {{ok: boolean, proxy?: {protocol: string, host: string, port: number, username: string, password: string}, error?: string}}
  */
 function parseChainProxyFields(payload) {
@@ -4942,7 +4621,7 @@ function parseChainProxyFields(payload) {
  * 校验 POST /api/chain 请求体（在 parseChainProxyFields 基础上加 source 与名称规则）。
  * source 只影响命名（custom 用 name、cm 用 baseName 自动编号），不影响是否执行添加前验证；
  * 请求体里的 verifyToken 不在此校验，由 handleChainAdd 单独判定。
- * @param {unknown} payload 请求体
+ * @param {Record<string, any>} payload 请求体
  * @returns {{ok: boolean, source?: string,
  *            proxy?: {protocol: string, host: string, port: number, username: string, password: string},
  *            input?: Record<string, any>, error?: string}}
@@ -5225,7 +4904,7 @@ async function writeChainNodes(env, nodes) {
  * @param {() => Promise<T>} fn 临界区逻辑
  * @returns {Promise<T>}
  */
-let chainWriteQueue = Promise.resolve();
+/** @type {Promise<any>} */ let chainWriteQueue = Promise.resolve();
 function withChainLock(fn) {
     const run = chainWriteQueue.then(fn, fn);
     chainWriteQueue = run.then(() => undefined, () => undefined);
@@ -5382,7 +5061,7 @@ function renderChainProxy(node) {
 
 /* ---------------------------------------------------------------------------
  * 12.1 代理可用性验证（移植自 demo/check socks5.js，只保留 socks5 / http / https）
- * 流程：经代理 CONNECT www.iplocate.io:443 → TlsClient 握手 → GET /api/lookup → 解析出口信息。
+ * 流程：经代理 CONNECT speed.cloudflare.com:443 → TlsClient 握手 → GET /meta → 解析出口信息。
  * 说明：
  *   - TlsClient 的 acceptCertificate 只检查证书非空、记录 sawCert，不校验证书链
  *     （链式代理均为管理员自有 / 可信来源，此处不校验证书链为有意取舍：最坏只影响可用性判定与出口信息展示，不传输敏感数据）；
@@ -5822,7 +5501,7 @@ async function chainHttpsConnect(proxy, targetHost, targetPort) {
     }
 }
 
-/** 从 iplocate.io 返回的 JSON 里取第一个非空文本。 */
+/** 从目标接口返回的 JSON 里取第一个非空文本。 */
 function chainFirstText() {
     for (let i = 0; i < arguments.length; i += 1) {
         const value = arguments[i];
@@ -5835,18 +5514,18 @@ function chainFirstText() {
 }
 
 /**
- * 从 iplocate.io /api/lookup 的响应 JSON 提取出口信息（兼容扁平与 location 嵌套两种字段形态）。
+ * 从 Cloudflare /meta 的响应 JSON 提取出口信息（country 为两位国家码，city 缺失时回退 colo.city）。
  * @param {object|null} exit 解析后的 JSON
  * @returns {{ip: string|null, country: string|null, countryCode: string|null, city: string|null}}
  */
 function chainExitSummary(exit) {
     const obj = exit && typeof exit === "object" ? exit : {};
-    const location = obj.location && typeof obj.location === "object" ? obj.location : {};
-    const ip = chainFirstText(obj.ip);
-    const country = chainFirstText(obj.country, obj.countryName, obj.country_name, location.country);
-    let countryCode = chainFirstText(obj.country_code, obj.countryCode, location.country_code, location.countryCode);
+    const colo = obj.colo && typeof obj.colo === "object" ? obj.colo : {};
+    const ip = chainFirstText(obj.clientIp);
+    const country = chainFirstText(obj.country);
+    let countryCode = chainFirstText(obj.country);
     if (countryCode && /^[a-z]{2}$/i.test(countryCode)) countryCode = countryCode.toUpperCase();
-    const city = chainFirstText(obj.city, location.city);
+    const city = chainFirstText(obj.city, colo.city);
     return {
         ip: ip || null,
         country: country || null,
@@ -5866,11 +5545,12 @@ function chainCheckErrorText(error) {
 }
 
 /**
- * 验证一个链式代理：经代理 CONNECT www.iplocate.io:443，TLS 握手后 GET /api/lookup 取出口信息。
- * 永不抛错：成功 / 失败都返回统一结构（失败时 ip/country/countryCode/city 为 null）。
+ * 验证一个链式代理：经代理 CONNECT speed.cloudflare.com:443，TLS 握手后 GET /meta 取出口信息。
+ * 永不抛错：成功 / 失败都返回统一结构（失败时 ip/country/countryCode/city/meta 为 null）。
  * @param {{protocol: string, host: string, port: number, username: string, password: string}} proxy 已归一化代理
  * @returns {Promise<{success: boolean, ip: string|null, country: string|null,
- *                    countryCode: string|null, city: string|null, responseTime: number, error: string|null}>}
+ *                    countryCode: string|null, city: string|null, meta: object|null,
+ *                    responseTime: number, error: string|null}>}
  */
 async function checkChainProxy(proxy) {
     const startedAt = Date.now();
@@ -5888,11 +5568,13 @@ async function checkChainProxy(proxy) {
             allowChacha: true,
         });
         let summary = null;
+        let meta = null;
         try {
             await withChainTimeout(tlsSocket.handshake(), CHAIN_CHECK_TIMEOUT_MS, "Target TLS handshake timed out");
             await tlsSocket.write(textEncoder.encode([
-                "GET /api/lookup HTTP/1.1",
+                "GET /meta HTTP/1.1",
                 `Host: ${CHAIN_CHECK_TARGET_HOST}`,
+                "Referer: https://speed.cloudflare.com/",
                 "User-Agent: Mozilla/5.0 WarpYaml-ChainCheck/1.0",
                 "Accept: application/json",
                 "Connection: close",
@@ -5927,7 +5609,7 @@ async function checkChainProxy(proxy) {
             const statusMatch = statusLine.match(/HTTP\/\d(?:\.\d)?\s+(\d+)/i);
             const statusCode = statusMatch ? Number(statusMatch[1]) : NaN;
             if (!Number.isFinite(statusCode) || statusCode < 200 || statusCode >= 300) {
-                throw new Error(`Target /api/lookup request failed: ${statusLine || "invalid status"}`);
+                throw new Error(`Target /meta request failed: ${statusLine || "invalid status"}`);
             }
 
             let bodyBytes = responseBuffer.slice(headerEndIndex);
@@ -5956,10 +5638,11 @@ async function checkChainProxy(proxy) {
             try {
                 exit = JSON.parse(bodyText.trim());
             } catch {
-                throw new Error("Target /api/lookup did not return valid JSON");
+                throw new Error("Target /meta did not return valid JSON");
             }
             summary = chainExitSummary(exit);
-            if (!summary.ip) throw new Error("Target /api/lookup returned no IP address");
+            if (!summary.ip) throw new Error("Target /meta returned no IP address");
+            meta = exit && typeof exit === "object" ? exit : null;
         } finally {
             try { tlsSocket.close(); } catch { /* 忽略 */ }
         }
@@ -5970,6 +5653,7 @@ async function checkChainProxy(proxy) {
             country: summary.country,
             countryCode: summary.countryCode,
             city: summary.city,
+            meta,
             responseTime: Date.now() - startedAt,
             error: null,
         };
@@ -5980,6 +5664,7 @@ async function checkChainProxy(proxy) {
             country: null,
             countryCode: null,
             city: null,
+            meta: null,
             responseTime: Date.now() - startedAt,
             error: chainCheckErrorText(error),
         };
@@ -7421,10 +7106,16 @@ export default {
                     return new Response(null, { status: 302, headers: LOGIN_REDIRECT_HEADERS });
                 }
                 const base = rawBase(env);
-                // 登录页本身一律 no-store（与内置回退页一致）：该 URL 的响应取决于请求方的会话状态，
-                // 一旦被浏览器缓存，60 秒内会绕过上面的 Cookie 校验，又看到登录页。
+                // 登录页与报错页一律 no-store：响应取决于请求方的会话状态与上游可用性，
+                // 一旦被浏览器缓存，已登录用户可能绕过上面的会话判定又看到登录页。
+                // 上游缓存键含完整 ${base}/login.html（换源后 URL 自然变化）；仅 2xx 上游响应缓存 300 秒，
+                // 非 2xx 一律不缓存（TTL=-1），避免源站路径修好后仍被旧的 404/5xx 缓存卡住。
+                let failureReason = "network";
+                let upstreamStatus = 0;
                 try {
-                    const r = await fetch(`${base}/login.html`, { cf: { cacheEverything: true, cacheTtl: 300 } });
+                    const r = await fetch(`${base}/login.html`, {
+                        cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 300, "100-199": -1, "300-599": -1 } },
+                    });
                     if (r.ok) {
                         const body = await r.text();
                         return new Response(method === "HEAD" ? null : body, {
@@ -7432,9 +7123,17 @@ export default {
                             headers: HTML_HEADERS,
                         });
                     }
-                } catch { /* 上游不可达 -> 用内置页 */ }
-                const fallback = fallbackLoginHtml();
-                return new Response(method === "HEAD" ? null : fallback, { status: 200, headers: HTML_HEADERS });
+                    failureReason = "http";
+                    upstreamStatus = r.status;
+                } catch { /* 网络异常 -> 下方返回 502 报错页 */ }
+                const customRaw = Boolean(env && typeof env.ADMIN_RAW_BASE === "string" && env.ADMIN_RAW_BASE.trim());
+                const errorHtml = loginOriginErrorHtml({
+                    base,
+                    isDefaultBase: !customRaw,
+                    reason: failureReason,
+                    status: upstreamStatus,
+                });
+                return new Response(method === "HEAD" ? null : errorHtml, { status: 502, headers: HTML_HEADERS });
             }
 
             /* ---- /admin：先鉴权，再重定向到 /admin/ ---- */

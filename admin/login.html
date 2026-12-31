@@ -1226,9 +1226,11 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
    左右两簇的盒高与中心线才对得上，细线文字不会显得比按钮矮一截。 */
 .foot-lock {
     display: inline-flex;
+    flex: none;
     align-items: center;
     gap: 5px;
     min-height: 22px;
+    white-space: nowrap;
 }
 
 /* 盾牌是线框图标（ink 约占 viewBox 的 88%，含 1.8 描边），14px 时可见高度约 12.3px，
@@ -1243,12 +1245,13 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
    正文色反馈（聚焦外轮廓由全局 :focus-visible 规则统一提供）。
    TG 图标只有图形没有文字，所以额外给一层淡背景的紧凑点击面，与版本号同高不突兀。
    页脚两个子项（访问提示 + .foot-links）靠 .auth-panel-foot 的 justify-content:
-   space-between 分列左右，故这里不需要 margin-right: auto；窄屏下列排
-   （flex-direction: column + align-items: flex-start）时 .foot-links 仍横向排列靠左。 */
+   space-between 分列左右，故这里不需要 margin-right: auto；两簇各自不收缩、内部不换行，
+   仅当页脚容器宽度确实放不下两簇时，.auth-panel-foot 的 flex-wrap: wrap 才让整簇换到下一行。 */
 .foot-links {
     display: flex;
+    flex: none;
     align-items: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 10px 14px;
     min-height: 22px;
 }
@@ -1531,9 +1534,7 @@ html[data-theme="dark"] .theme-toggle .icon-moon {
     }
 
     .auth-panel-foot {
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 7px;
+        gap: 7px 12px;
         padding-top: 14px;
         font-size: 11px;
     }

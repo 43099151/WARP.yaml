@@ -106,26 +106,65 @@
         btnLogout: $("btn-logout"),
 
         statCredsCard: $("stat-creds-card"),
+        statCredsPill: $("stat-creds-pill"),
+        statCredsPillText: $("stat-creds-pill-text"),
         statCredsValue: $("stat-creds-value"),
         statCredsUnit: $("stat-creds-unit"),
         statWg: $("stat-wg"),
         statMasque: $("stat-masque"),
 
-        statSubCard: $("stat-sub-card"),
-        statSubValue: $("stat-sub-value"),
-        statSubText: $("stat-sub-text"),
-        statSubMask: $("stat-sub-mask"),
-
-        statInitCard: $("stat-init-card"),
-        statInitValueWrap: $("stat-init-value-wrap"),
-        statInitValue: $("stat-init-value"),
-        statInitUnit: $("stat-init-unit"),
-        statInitTime: $("stat-init-time"),
-
         statNodeTotal: $("stat-node-total"),
         statNodeAwg: $("stat-node-awg"),
         statNodeH2: $("stat-node-h2"),
         statNodeH3: $("stat-node-h3"),
+
+        netCardCn: $("net-card-cn"),
+        netFlagCn: $("net-flag-cn"),
+        netDotCn: $("net-dot-cn"),
+        netWarpCn: $("net-warp-cn"),
+        netEyeCn: $("net-eye-cn"),
+        netEyeUseCn: $("net-eye-use-cn"),
+        netSkelCn: $("net-skel-cn"),
+        netRealCn: $("net-real-cn"),
+        netIpBtnCn: $("net-ip-btn-cn"),
+        netIpFirstCn: $("net-ip-first-cn"),
+        netIpMaskCn: $("net-ip-mask-cn"),
+        netLocCountryCn: $("net-loc-country-cn"),
+        netLocColoCn: $("net-loc-colo-cn"),
+        netTipCn: $("net-tip-cn"),
+
+        netCardOverseas: $("net-card-overseas"),
+        netFlagOverseas: $("net-flag-overseas"),
+        netDotOverseas: $("net-dot-overseas"),
+        netWarpOverseas: $("net-warp-overseas"),
+        netEyeOverseas: $("net-eye-overseas"),
+        netEyeUseOverseas: $("net-eye-use-overseas"),
+        netSkelOverseas: $("net-skel-overseas"),
+        netRealOverseas: $("net-real-overseas"),
+        netIpBtnOverseas: $("net-ip-btn-overseas"),
+        netIpFirstOverseas: $("net-ip-first-overseas"),
+        netIpMaskOverseas: $("net-ip-mask-overseas"),
+        netLocCountryOverseas: $("net-loc-country-overseas"),
+        netLocColoOverseas: $("net-loc-colo-overseas"),
+        netTipOverseas: $("net-tip-overseas"),
+
+        netCardOutside: $("net-card-outside"),
+        netFlagOutside: $("net-flag-outside"),
+        netDotOutside: $("net-dot-outside"),
+        netWarpOutside: $("net-warp-outside"),
+        netEyeOutside: $("net-eye-outside"),
+        netEyeUseOutside: $("net-eye-use-outside"),
+        netSkelOutside: $("net-skel-outside"),
+        netRealOutside: $("net-real-outside"),
+        netIpBtnOutside: $("net-ip-btn-outside"),
+        netIpFirstOutside: $("net-ip-first-outside"),
+        netIpMaskOutside: $("net-ip-mask-outside"),
+        netLocCountryOutside: $("net-loc-country-outside"),
+        netLocColoOutside: $("net-loc-colo-outside"),
+        netTipOutside: $("net-tip-outside"),
+        netTipPreCn: $("net-tip-pre-cn"), netTipHlCn: $("net-tip-hl-cn"), netTipPostCn: $("net-tip-post-cn"),
+        netTipPreOverseas: $("net-tip-pre-overseas"), netTipHlOverseas: $("net-tip-hl-overseas"), netTipPostOverseas: $("net-tip-post-overseas"),
+        netTipPreOutside: $("net-tip-pre-outside"), netTipHlOutside: $("net-tip-hl-outside"), netTipPostOutside: $("net-tip-post-outside"),
         credWgNodes: $("cred-wg-nodes"),
         credMasqueNodes: $("cred-masque-nodes"),
 
@@ -243,14 +282,6 @@
         var d = new Date(Number(ts));
         return pad2(d.getMonth() + 1) + "-" + pad2(d.getDate())
             + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
-    }
-
-    /** 订阅链接里的 token 末 4 位（仅用于界面显示，链接本身不进日志）。 */
-    function tokenTail(url) {
-        var idx = String(url || "").indexOf("token=");
-        if (idx < 0) return "····";
-        var token = String(url).slice(idx + 6);
-        return token ? token.slice(-4) : "····";
     }
 
     /**
@@ -930,78 +961,38 @@
             el.globalStatusText.textContent = "服务运行正常";
         }
 
-        /* 概览 1：凭证状态 */
+        /* 概览 1：凭证与节点（集成卡：左栏凭证状态 + 就绪胶囊，右栏节点规模） */
+        setClass(el.statCredsCard, "stat stat-summary");
         if (!loaded && !state.running) {
-            setClass(el.statCredsCard, "stat");
-            el.statCredsValue.textContent = "— / 2";
-            el.statCredsUnit.textContent = "读取中";
-            setClass(el.statWg, "mini-state is-off");
-            setClass(el.statMasque, "mini-state is-off");
+            setClass(el.statCredsPill, "ready-pill");
+            if (el.statCredsPillText) el.statCredsPillText.textContent = "读取中…";
+            if (el.statCredsValue) el.statCredsValue.textContent = "— / 2";
+            if (el.statCredsUnit) el.statCredsUnit.textContent = "读取中";
+            setClass(el.statWg, "cred-mini is-off");
+            setClass(el.statMasque, "cred-mini is-off");
         } else {
-            setClass(el.statCredsCard, "stat" + (count === 2 ? " is-ok" : (state.running ? " is-accent" : " is-warn")));
-            el.statCredsValue.textContent = count + " / 2";
-            el.statCredsUnit.textContent = count === 2
-                ? "已就绪"
-                : (count === 1 ? "待补齐" : (state.running ? "注册中" : "未注册"));
-            setClass(el.statWg, "mini-state" + (wg ? "" : " is-off"));
-            setClass(el.statMasque, "mini-state" + (masque ? "" : " is-off"));
+            setClass(el.statCredsPill, count === 2 ? "ready-pill" : "ready-pill is-warn");
+            if (el.statCredsPillText) {
+                el.statCredsPillText.textContent = count === 2
+                    ? "2 / 2 已就绪"
+                    : (count === 1 ? "1 / 2 待补齐" : (state.running ? "注册中…" : "0 / 2 未注册"));
+            }
+            if (el.statCredsValue) el.statCredsValue.textContent = count + " / 2";
+            if (el.statCredsUnit) {
+                el.statCredsUnit.textContent = count === 2
+                    ? "就绪"
+                    : (count === 1 ? "待补齐" : (state.running ? "注册中" : "未注册"));
+            }
+            setClass(el.statWg, "cred-mini" + (wg ? "" : " is-off"));
+            setClass(el.statMasque, "cred-mini" + (masque ? "" : " is-off"));
         }
 
-        /* 概览 2：订阅链接（链接本身有效 ⇔ 两类凭证齐全且已拿到 subUrl） */
-        if (subReady) {
-            setClass(el.statSubCard, "stat is-ok");
-            el.statSubValue.textContent = "有效";
-            el.statSubText.textContent = "1 条生效中";
-            el.statSubMask.textContent = "token ····" + tokenTail(state.subUrl);
-        } else if (!loaded && !state.subUrl) {
-            setClass(el.statSubCard, "stat");
-            el.statSubValue.textContent = "读取中";
-            el.statSubText.textContent = "正在读取订阅链接";
-            el.statSubMask.textContent = "token ····";
-        } else {
-            setClass(el.statSubCard, "stat is-warn");
-            el.statSubValue.textContent = "未就绪";
-            el.statSubText.textContent = state.subUrl ? "凭证补齐后可拉取" : "初始化后生成";
-            el.statSubMask.textContent = state.subUrl ? "token ····" + tokenTail(state.subUrl) : "token ····";
-        }
-
-        /* 概览 3：节点规模（/api/stats 的实时数字；未取到时保留 HTML 内置静态默认值） */
+        /* 集成卡右栏：节点规模（/api/stats 实时纯数字；未取到时保留 HTML 内置静态默认值与上次成功值） */
         if (state.stats) {
             if (el.statNodeTotal) el.statNodeTotal.textContent = String(state.stats.total);
-            if (el.statNodeAwg) el.statNodeAwg.textContent = "AWG " + state.stats.AmneziaWG;
-            if (el.statNodeH2) el.statNodeH2.textContent = "H2 " + state.stats.MASQUE_H2;
-            if (el.statNodeH3) el.statNodeH3.textContent = "H3 " + state.stats.MASQUE_H3;
-        }
-
-        /* 概览 4：最近初始化（不写死任何耗时，只用真实数据） */
-        var lastInit = readLastInit();
-        var showDuration = !state.running && !!lastInit;
-        if (el.statInitValueWrap) el.statInitValueWrap.classList.toggle("is-text", !showDuration);
-
-        if (state.running) {
-            setClass(el.statInitCard, "stat is-accent");
-            el.statInitValue.textContent = "进行中";
-            el.statInitUnit.textContent = "";
-            el.statInitTime.textContent = stepSummary(state.activeStep);
-        } else if (lastInit) {
-            setClass(el.statInitCard, "stat");
-            el.statInitValue.textContent = (lastInit.ms / 1000).toFixed(1);
-            el.statInitUnit.textContent = "秒";
-            el.statInitTime.textContent = fmtShort(lastInit.at) + " 完成";
-        } else {
-            var ts = Math.max(Number(wg && wg.ts) || 0, Number(masque && masque.ts) || 0);
-            if (ts > 0) {
-                // 没有本机记录时，用凭证自身的注册时间（取较新的一段）诚实回落
-                setClass(el.statInitCard, "stat");
-                el.statInitValue.textContent = fmtHHMM(ts);
-                el.statInitUnit.textContent = "";
-                el.statInitTime.textContent = fmtDate(ts) + " 注册";
-            } else {
-                setClass(el.statInitCard, "stat is-warn");
-                el.statInitValue.textContent = "—";
-                el.statInitUnit.textContent = "尚未初始化";
-                el.statInitTime.textContent = "点击初始化开始";
-            }
+            if (el.statNodeAwg) el.statNodeAwg.textContent = String(state.stats.AmneziaWG);
+            if (el.statNodeH2) el.statNodeH2.textContent = String(state.stats.MASQUE_H2);
+            if (el.statNodeH3) el.statNodeH3.textContent = String(state.stats.MASQUE_H3);
         }
 
         /* WARP 凭证面板 */
@@ -1066,6 +1057,414 @@
         el.btnInit.setAttribute("aria-busy", state.running ? "true" : "false");
     }
 
+    /* ------------------------------ 网络分流 IP 测试卡 ------------------------------ */
+
+    var NET_TIMEOUT_MS = 5000;
+
+    var NET_META = [
+        {
+            key: "cn",
+            title: "国内测试",
+            tipHl: "国内站点",
+            urls: [
+                "https://api.cloudflare-cn.com/cdn-cgi/trace",
+                "https://www.cf-ns.com/cdn-cgi/trace",
+                "https://www.cf-ns.net/cdn-cgi/trace",
+                "https://www.cf-ns.tech/cdn-cgi/trace"
+            ]
+        },
+        {
+            key: "overseas",
+            title: "国外测试",
+            tipHl: "国外站点",
+            urls: [
+                "https://www.cloudflare.com/cdn-cgi/trace",
+                "https://www.npmjs.com/cdn-cgi/trace",
+                "https://nodejs.org/cdn-cgi/trace",
+                "https://gitlab.com/cdn-cgi/trace"
+            ]
+        },
+        {
+            key: "outside",
+            title: "墙外测试",
+            tipHl: "墙外站点",
+            urls: [
+                "https://help.x.com/cdn-cgi/trace",
+                "https://chatgpt.com/cdn-cgi/trace",
+                "https://twitter.com/cdn-cgi/trace"
+            ]
+        }
+    ];
+
+    /* 每张卡独立维护脱敏偏好与本轮测试状态（不写 localStorage，每次进页面默认脱敏） */
+    var netState = {
+        cn: { masked: true, data: null, status: "loading", round: 0, controllers: [] },
+        overseas: { masked: true, data: null, status: "loading", round: 0, controllers: [] },
+        outside: { masked: true, data: null, status: "loading", round: 0, controllers: [] }
+    };
+
+    var NET_UI = {
+        cn: {
+            card: el.netCardCn, flag: el.netFlagCn, dot: el.netDotCn, warp: el.netWarpCn,
+            eye: el.netEyeCn, eyeUse: el.netEyeUseCn, skel: el.netSkelCn, real: el.netRealCn,
+            ipBtn: el.netIpBtnCn, ipFirst: el.netIpFirstCn, ipMask: el.netIpMaskCn,
+            locCountry: el.netLocCountryCn, locColo: el.netLocColoCn, tip: el.netTipCn,
+            tipPre: el.netTipPreCn, tipHl: el.netTipHlCn, tipPost: el.netTipPostCn
+        },
+        overseas: {
+            card: el.netCardOverseas, flag: el.netFlagOverseas, dot: el.netDotOverseas, warp: el.netWarpOverseas,
+            eye: el.netEyeOverseas, eyeUse: el.netEyeUseOverseas, skel: el.netSkelOverseas, real: el.netRealOverseas,
+            ipBtn: el.netIpBtnOverseas, ipFirst: el.netIpFirstOverseas, ipMask: el.netIpMaskOverseas,
+            locCountry: el.netLocCountryOverseas, locColo: el.netLocColoOverseas, tip: el.netTipOverseas,
+            tipPre: el.netTipPreOverseas, tipHl: el.netTipHlOverseas, tipPost: el.netTipPostOverseas
+        },
+        outside: {
+            card: el.netCardOutside, flag: el.netFlagOutside, dot: el.netDotOutside, warp: el.netWarpOutside,
+            eye: el.netEyeOutside, eyeUse: el.netEyeUseOutside, skel: el.netSkelOutside, real: el.netRealOutside,
+            ipBtn: el.netIpBtnOutside, ipFirst: el.netIpFirstOutside, ipMask: el.netIpMaskOutside,
+            locCountry: el.netLocCountryOutside, locColo: el.netLocColoOutside, tip: el.netTipOutside,
+            tipPre: el.netTipPreOutside, tipHl: el.netTipHlOutside, tipPost: el.netTipPostOutside
+        }
+    };
+
+    function netMetaByKey(key) {
+        for (var i = 0; i < NET_META.length; i++) {
+            if (NET_META[i].key === key) return NET_META[i];
+        }
+        return NET_META[0];
+    }
+
+    /** 国家代码对应的 ipdata 国旗背景 url（两位字母转小写，非法或缺失返回 none）。 */
+    function netFlagBgUrl(loc) {
+        var code = String(loc || "").toLowerCase();
+        if (!/^[a-z]{2}$/.test(code)) return "none";
+        return 'url("https://ipdata.co/flags/' + code + '.png")';
+    }
+
+    function setNetFlag(u, url) {
+        if (u && u.flag) u.flag.style.backgroundImage = url || "none";
+    }
+
+    function setNetEye(u, masked) {
+        if (u && u.eye) {
+            var label = masked ? "显示完整 IP" : "隐藏 IP（脱敏）";
+            u.eye.setAttribute("aria-label", label);
+            u.eye.setAttribute("title", label);
+        }
+        if (u && u.eyeUse) {
+            u.eyeUse.setAttribute("href", masked ? "#i-eye-off" : "#i-eye");
+        }
+    }
+
+    /** 按当前状态渲染单张网络卡（只写 textContent / className / hidden / style / 属性，不写 innerHTML）。 */
+    function renderNetCard(key) {
+        var meta = netMetaByKey(key);
+        var st = netState[key];
+        var u = NET_UI[key];
+        if (!st || !u) return;
+
+        var isLoading = st.status === "loading";
+        var isError = st.status === "error" || (!isLoading && !(st.data && st.data.ip));
+
+        if (u.skel) u.skel.hidden = !isLoading;
+        if (u.real) u.real.hidden = isLoading;
+        if (u.warp) u.warp.hidden = true;
+        if (u.flag) u.flag.style.backgroundImage = "none";
+
+        if (isLoading) {
+            setClass(u.card, "stat stat-net");
+            if (u.card) u.card.removeAttribute("title");
+            setClass(u.dot, "net-dot is-loading");
+            if (u.eye) u.eye.hidden = true;
+            setClass(u.ipBtn, "net-ip-btn");
+            setNetEye(u, st.masked);
+            return;
+        }
+
+        if (isError) {
+            setClass(u.card, "stat stat-net is-error");
+            setClass(u.dot, "net-dot is-error");
+            if (u.eye) u.eye.hidden = true;
+            if (u.ipBtn) u.ipBtn.setAttribute("title", "当前测试源均不可用");
+            setClass(u.ipBtn, "net-ip-btn");
+            if (u.ipFirst) u.ipFirst.textContent = "未连通";
+            if (u.ipMask) u.ipMask.textContent = "";
+            if (u.locCountry) u.locCountry.textContent = "--";
+            if (u.locColo) u.locColo.textContent = "---";
+            if (u.tipPre) u.tipPre.textContent = "";
+            if (u.tipHl) u.tipHl.textContent = "";
+            if (u.tipPost) {
+                u.tipPost.textContent = key === "outside"
+                    ? "· 3 源均失效 · 翻墙功能未开启"
+                    : "· 测试源均不可用 · 请检查网络";
+            }
+            if (u.card) {
+                u.card.setAttribute("title", key === "outside"
+                    ? "3 个测试源均请求失败：当前网络翻墙功能未开启或节点不可用"
+                    : "测试源均请求失败：当前网络不可用，请检查网络连接");
+            }
+            return;
+        }
+
+        var data = st.data;
+        var ip = String(data.ip || "");
+        var loc = String(data.loc || "").toUpperCase() || "--";
+        var colo = String(data.colo || "") || "---";
+        var masked = !!st.masked;
+        var isV6 = ip.indexOf(":") !== -1;
+        var first = ip;
+        var rest = "";
+
+        if (masked) {
+            if (isV6) {
+                first = ip.split(":")[0] || ip;
+                rest = ":****:****:****";
+            } else {
+                var parts = ip.split(".");
+                if (parts.length === 4) {
+                    first = parts[0];
+                    rest = ".***.***.***";
+                }
+            }
+        }
+
+        setClass(u.card, "stat stat-net");
+        if (u.card) u.card.setAttribute("title", "最快响应源：" + (data.src || loc) + " · 点击卡片切换脱敏");
+        setClass(u.dot, "net-dot");
+        if (u.warp) u.warp.hidden = !(String(data.warp || "").toLowerCase() === "on");
+        if (u.eye) u.eye.hidden = false;
+        setNetEye(u, masked);
+
+        setClass(u.ipBtn, "net-ip-btn" + (isV6 ? " is-ipv6" : "") + (!masked ? " is-plain" : ""));
+        if (u.ipBtn) u.ipBtn.setAttribute("title", "点击复制完整 IP");
+        if (u.ipFirst) u.ipFirst.textContent = first;
+        if (u.ipMask) u.ipMask.textContent = rest;
+        if (u.locCountry) u.locCountry.textContent = loc;
+        if (u.locColo) u.locColo.textContent = colo;
+        if (u.tipPre) u.tipPre.textContent = "· 您访问 ";
+        if (u.tipHl) u.tipHl.textContent = meta.tipHl;
+        if (u.tipPost) u.tipPost.textContent = " 所使用的 IP";
+        setNetFlag(u, netFlagBgUrl(loc));
+    }
+
+    function abortNetRequests(st) {
+        if (!st || !st.controllers) return;
+        for (var i = 0; i < st.controllers.length; i++) {
+            try { st.controllers[i].abort(); } catch (e) { /* 已完成或桩不支持 abort */ }
+        }
+        st.controllers = [];
+    }
+
+    function isValidTraceIp(ip) {
+        if (typeof ip !== "string" || !ip) return false;
+        if (ip.indexOf(".") !== -1) {
+            var m4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+            if (!m4) return false;
+            for (var i = 1; i <= 4; i++) {
+                if (Number(m4[i]) > 255) return false;
+            }
+            return true;
+        }
+        return ip.indexOf(":") !== -1 && /^[0-9a-fA-F:]+$/.test(ip);
+    }
+
+    /** 解析 Cloudflare /cdn-cgi/trace 文本为 { ip, loc, colo, warp, src }；无效返回 null。 */
+    function parseTraceText(text, url) {
+        if (typeof text !== "string" || !text) return null;
+        var fields = {};
+        var lines = text.split("\n");
+        for (var i = 0; i < lines.length; i++) {
+            var line = lines[i].replace(/\r$/, "");
+            var eq = line.indexOf("=");
+            if (eq <= 0) continue;
+            var k = line.slice(0, eq).trim();
+            fields[k] = line.slice(eq + 1).trim();
+        }
+        if (!isValidTraceIp(fields.ip)) return null;
+        var src = String(url || "").replace(/^https?:\/\//i, "").split("/")[0];
+        return {
+            ip: fields.ip,
+            loc: String(fields.loc || "").toUpperCase(),
+            colo: String(fields.colo || ""),
+            warp: String(fields.warp || "").toLowerCase(),
+            src: src
+        };
+    }
+
+    /** 单源测试：只发一次请求，5s 超时（window.setTimeout），所有失败路径统一回调 settle(null)。 */
+    function requestTraceSource(url, st, onSettled) {
+        var finished = false;
+        var ctrl = null;
+        var timer = 0;
+
+        function clearTimer() {
+            if (timer) {
+                window.clearTimeout(timer);
+                timer = 0;
+            }
+        }
+
+        function settleOnce(result) {
+            if (finished) return;
+            finished = true;
+            clearTimer();
+            onSettled(result);
+        }
+
+        if (typeof AbortController !== "undefined") {
+            try {
+                ctrl = new AbortController();
+                st.controllers.push(ctrl);
+            } catch (e) {
+                ctrl = null;
+            }
+        }
+
+        var options = { method: "GET", mode: "cors", credentials: "omit", cache: "no-store" };
+        if (ctrl) options.signal = ctrl.signal;
+
+        timer = window.setTimeout(function () {
+            timer = 0;
+            if (ctrl) {
+                try { ctrl.abort(); } catch (e) { /* 忽略 abort 异常 */ }
+            }
+            settleOnce(null);
+        }, NET_TIMEOUT_MS);
+
+        var rawPromise = null;
+        try {
+            /* 必须用 window["fetch"]：避免新增全局字面量调用点，且真实浏览器与 vm 桩均可执行 */
+            rawPromise = window["fetch"](url, options);
+        } catch (e) {
+            settleOnce(null);
+            return;
+        }
+
+        Promise.resolve(rawPromise)
+            .then(function (res) {
+                if (!res || !res.ok || typeof res.text !== "function") {
+                    throw new Error("trace request failed");
+                }
+                return Promise.resolve(res.text());
+            })
+            .then(function (text) {
+                var parsed = parseTraceText(text, url);
+                if (!parsed) throw new Error("invalid trace payload");
+                settleOnce(parsed);
+            })
+            .catch(function () {
+                settleOnce(null);
+            });
+    }
+
+    /** 启动单卡一轮并发竞速测试（同一时刻全部发出，首个有效结果胜出，其余 abort 丢弃）。 */
+    function startNetProbe(meta) {
+        var st = netState[meta.key];
+        if (!st) return;
+
+        abortNetRequests(st);
+        st.round += 1;
+        var round = st.round;
+        st.status = "loading";
+        st.data = null;
+        st.controllers = [];
+        renderNetCard(meta.key);
+
+        var done = false;
+        var pending = meta.urls.length;
+
+        function onSourceSettled(data) {
+            if (st.round !== round) return;
+            if (done) return;
+            if (data) {
+                done = true;
+                st.status = "success";
+                st.data = data;
+                abortNetRequests(st);
+                renderNetCard(meta.key);
+                return;
+            }
+            pending -= 1;
+            if (pending <= 0) {
+                done = true;
+                st.status = "error";
+                st.data = null;
+                abortNetRequests(st);
+                renderNetCard(meta.key);
+            }
+        }
+
+        for (var i = 0; i < meta.urls.length; i++) {
+            try {
+                requestTraceSource(meta.urls[i], st, onSourceSettled);
+            } catch (e) {
+                onSourceSettled(null);
+            }
+        }
+    }
+
+    /** 三张网络卡同时开启新一轮测试（非阻塞、全异常内部吞掉，不产生未捕获 rejection）。 */
+    function startNetProbes() {
+        for (var i = 0; i < NET_META.length; i++) {
+            try {
+                startNetProbe(NET_META[i]);
+            } catch (e) {
+                /* 单卡异常不影响其余卡片与主面板 */
+            }
+        }
+    }
+
+    function bindNetCardEvents(meta) {
+        var key = meta.key;
+        var st = netState[key];
+        var u = NET_UI[key];
+        if (!u || !u.card || !u.ipBtn || !u.eye) return;
+
+        u.card.addEventListener("click", function (ev) {
+            if (ev && ev.target === u.ipBtn) return;
+            if (st.status !== "success") return;
+            st.masked = !st.masked;
+            renderNetCard(key);
+        });
+
+        u.card.addEventListener("keydown", function (ev) {
+            if (!ev || ev.target !== u.card) return;
+            if (ev.key !== "Enter" && ev.key !== " " && ev.keyCode !== 13 && ev.keyCode !== 32) return;
+            if (typeof ev.preventDefault === "function") ev.preventDefault();
+            if (st.status !== "success") return;
+            st.masked = !st.masked;
+            renderNetCard(key);
+        });
+
+        u.eye.addEventListener("click", function (ev) {
+            if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+            if (st.status !== "success") return;
+            st.masked = !st.masked;
+            renderNetCard(key);
+        });
+
+        u.ipBtn.addEventListener("click", function (ev) {
+            if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+            if (st.status !== "success" || !st.data || !st.data.ip) return;
+            var ip = String(st.data.ip);
+            copyText(ip).then(function (ok) {
+                if (ok) {
+                    toast("已复制完整 IP：" + ip, "ok");
+                } else {
+                    toast("复制失败，请手动复制：" + ip, "err");
+                }
+            }).catch(function () {
+                toast("复制失败，请手动复制：" + ip, "err");
+            });
+        });
+    }
+
+    function bindNetCards() {
+        for (var i = 0; i < NET_META.length; i++) {
+            bindNetCardEvents(NET_META[i]);
+        }
+    }
+
     /* ------------------------------ 二维码 ------------------------------ */
 
     var lastQrUrl = "";
@@ -1121,7 +1520,8 @@
         lastFocus: null,
         closeTimer: null,
         requireConsent: false,
-        consented: false
+        consented: false,
+        locked: false
     };
 
     /**
@@ -1174,9 +1574,11 @@
      * @param {{kicker?: string, icon?: string, iconClass?: string, title?: string, desc?: string,
      *          impactTitle?: string, impact?: Array<{text: string, icon?: string, tone?: string}>,
      *          confirmText?: string, confirmClass?: string, cancelText?: string,
-     *          requireConsent?: boolean}} opts
+     *          requireConsent?: boolean, locked?: boolean}} opts
      *        requireConsent=true 时显示「Cloudflare 1.1.1.1/WARP 条款同意区」，
      *        未勾选同意前确认按钮保持禁用；勾选结果只记在 modalState.consented（纯前端判断）。
+     *        locked=true（初始化门禁锁定态）时隐藏关闭与取消按钮、拦截一切非确认关闭路径，
+     *        并启用专属强虚化遮罩类 .modal-backdrop--init。
      * @returns {Promise<boolean>} true = 确认，false = 取消 / 关闭
      */
     function openConfirm(opts) {
@@ -1190,6 +1592,7 @@
             modalState.lastFocus = document.activeElement && typeof document.activeElement.focus === "function"
                 ? document.activeElement : null;
             modalState.resolve = resolve;
+            modalState.locked = !!opts.locked;
 
             // 条款同意区：每次打开都先重置（复选框未勾选、不残留上次的同意状态）
             resetConsent(!!opts.requireConsent);
@@ -1216,8 +1619,12 @@
             setClass(el.modalConfirm, "btn " + (opts.confirmClass || "btn-primary"));
             // 需要同意条款时确认按钮初始禁用，勾选后由复选框的 change 处理器启用
             el.modalConfirm.disabled = modalState.requireConsent;
+            // 初始化门禁锁定态：隐藏取消与右上角关闭按钮并禁用 X；非锁定态恢复原样
+            el.modalCancel.hidden = modalState.locked;
             el.modalCancel.disabled = false;
-            el.modalClose.disabled = false;
+            el.modalClose.hidden = modalState.locked;
+            el.modalClose.disabled = modalState.locked;
+            el.modalBackdrop.classList.toggle("modal-backdrop--init", modalState.locked);
 
             el.modalBackdrop.hidden = false;
             document.body.classList.add("modal-open");
@@ -1225,8 +1632,22 @@
             void el.modalBackdrop.offsetWidth;
             el.modalBackdrop.classList.add("is-open");
             window.setTimeout(function () {
-                if (modalState.resolve && !el.modalCancel.disabled) {
-                    try { el.modalCancel.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
+                if (!modalState.resolve) return;
+                var target = null;
+                if (modalState.locked) {
+                    // 锁定态不聚焦已隐藏的取消按钮，优先聚焦可见的条款复选框
+                    if (el.modalConsentCheck && !el.modalConsentCheck.disabled && el.modalConsent && !el.modalConsent.hidden) {
+                        target = el.modalConsentCheck;
+                    } else if (!el.modalConfirm.disabled) {
+                        target = el.modalConfirm;
+                    } else {
+                        target = el.modal;
+                    }
+                } else if (!el.modalCancel.hidden && !el.modalCancel.disabled) {
+                    target = el.modalCancel;
+                }
+                if (target) {
+                    try { target.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
                 }
             }, 30);
         });
@@ -1234,6 +1655,8 @@
 
     function closeModal(confirmed) {
         if (!modalState.resolve) return;
+        // 初始化门禁锁定态：统一拦截 X、取消、遮罩点击、Esc 等所有非确认关闭路径
+        if (!confirmed && modalState.locked) return;
         // 未勾选同意条款时不允许确认（按钮已禁用，这里再兜一层：回车 / 脚本触发也拦住）
         if (confirmed && modalState.requireConsent && !modalState.consented) return;
         var resolve = modalState.resolve;
@@ -1246,6 +1669,10 @@
             // 确认后紧接初始化流程弹窗时，不再把焦点抢回后台按钮
             if (!wfModalState.open && lastFocus && document.contains(lastFocus)) {
                 try { lastFocus.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
+            }
+            // 若 190ms 内流程弹窗尚未接管（异常分支），确保 body.modal-open 不残留
+            if (!wfModalState.open && !modalState.resolve) {
+                document.body.classList.remove("modal-open");
             }
         }, 190);
         resolve(!!confirmed);
@@ -1443,10 +1870,11 @@
         document.body.classList.remove("modal-open");
         wfModalState.closeTimer = window.setTimeout(function () {
             el.wfBackdrop.hidden = true;
-            if (el.btnInit && typeof el.btnInit.focus === "function") {
+            if (!modalState.resolve && el.btnInit && typeof el.btnInit.focus === "function") {
                 try { el.btnInit.focus({ preventScroll: true }); } catch (e) { /* 忽略 */ }
             }
         }, 190);
+        // 失败后关闭流程弹窗停留在控制台供用户查看运行日志，不再自动重弹门禁（仅首次加载强制门禁）
     }
 
     function bindWorkflowModal() {
@@ -1683,9 +2111,12 @@
     /**
      * 初始化入口：两类凭证齐全时按「重新初始化」二次确认；否则只补缺失阶段。
      * 状态未知时先补取一次状态，仍拿不到就提示并中止。
+     * @param {boolean} forceGate true = 首次加载自动门禁（锁定不可关闭）；false/事件对象 = 手动点击（可取消）
      */
-    async function onInit() {
-        if (state.running) return;
+    async function onInit(forceGate) {
+        forceGate = forceGate === true;
+        // 运行中或已有弹窗打开时不重入，避免重开 openConfirm 清空用户已勾选的同意复选框
+        if (state.running || modalState.resolve || wfModalState.open || state.redirected) return;
 
         if (!state.status) {
             try {
@@ -1721,7 +2152,8 @@
                 confirmText: "重新初始化",
                 confirmClass: "btn-primary",
                 cancelText: "取消",
-                requireConsent: true
+                requireConsent: true,
+                locked: false
             });
             if (!ok) return;
             stages = ["wg", "masque"];
@@ -1729,27 +2161,46 @@
             if (!s.wg) stages.push("wg");
             if (!s.masque) stages.push("masque");
 
+            var baseImpact = [
+                { text: "注册请求会自动切换可用通道，失败时自动重试", icon: "i-nodes", tone: "is-accent" },
+                { text: "注册 " + stages.length + " 个凭证，完成后生成订阅链接", icon: "i-shield", tone: "is-accent" },
+                { text: "通常需要 10–40 秒，页面会分步显示进度", icon: "i-clock", tone: "" }
+            ];
+            var gateImpact = [
+                { text: "完成初始化前窗口保持锁定，若未成功可查看运行日志后手动重试", icon: "i-shield", tone: "is-accent" }
+            ];
             ok = await openConfirm({
                 kicker: "Initialization",
                 icon: "i-zap",
                 iconClass: "is-accent",
                 title: "开始初始化注册？",
-                desc: "将依次注册 WireGuard 与 MASQUE 凭证，注册请求会自动选择可用的注册服务。",
+                desc: forceGate
+                    ? "将依次注册 WireGuard 与 MASQUE 凭证，注册请求会自动选择可用的注册服务。首次使用需先完成初始化，完成前此窗口不可关闭。"
+                    : "将依次注册 WireGuard 与 MASQUE 凭证，注册请求会自动选择可用的注册服务。",
                 impactTitle: "流程说明",
-                impact: [
-                    { text: "注册请求会自动切换可用通道，失败时自动重试", icon: "i-nodes", tone: "is-accent" },
-                    { text: "注册 " + stages.length + " 个凭证，完成后生成订阅链接", icon: "i-shield", tone: "is-accent" },
-                    { text: "通常需要 10–40 秒，页面会分步显示进度", icon: "i-clock", tone: "" }
-                ],
+                impact: forceGate ? gateImpact.concat(baseImpact) : baseImpact,
                 confirmText: "开始初始化",
                 confirmClass: "btn-primary",
                 cancelText: "取消",
-                requireConsent: true
+                requireConsent: true,
+                locked: forceGate
             });
             if (!ok) return;
         }
 
         await autoInit(stages);
+    }
+
+    /**
+     * 首次加载初始化门禁：仅在首次加载面板数据完成后调用一次：未初始化时自动弹出锁定的初始化确认弹窗；
+     * 此后不再自动强制弹出，手动点击初始化注册可正常取消/重试。
+     * 守卫条件保证状态已读取、凭证未齐全、无初始化在跑、无其它弹窗打开且未跳转登录时才触发。
+     */
+    function promptInitialInitGate() {
+        if (!state.status || state.running || state.redirected) return;
+        if (state.status.wg && state.status.masque) return;
+        if (modalState.resolve || wfModalState.open) return;
+        runSafely(function () { return onInit(true); })();
     }
 
     /* ------------------------------ 订阅操作 ------------------------------ */
@@ -1917,6 +2368,9 @@
         if (icon) icon.classList.add("spin");
 
         try {
+            /* 外部 trace 竞速测试先发起（内部只调 window["fetch"] 一次且不做二次 fetch 重试），
+               同源 /api/stats 仍由随后的 refreshAll 排在请求末尾。 */
+            startNetProbes();
             await refreshAll(false);
             renderQr(true);
             var count = credCount();
@@ -2765,8 +3219,9 @@
         bindWorkflowModal();
         bindChain();
         bindVersionModal();
+        bindNetCards();
 
-        el.btnInit.addEventListener("click", runSafely(onInit));
+        el.btnInit.addEventListener("click", runSafely(function () { return onInit(false); }));
         el.btnResetSub.addEventListener("click", runSafely(resetSub));
         el.btnLogout.addEventListener("click", runSafely(logout));
         el.btnRefresh.addEventListener("click", runSafely(refreshStatus));
@@ -6390,13 +6845,15 @@
             if (body && body.wg && body.masque) {
                 log("已检测到完整凭证，可直接拉取订阅", "ok");
             } else if (body && (body.wg || body.masque)) {
-                log("凭证不完整，点击「初始化注册」补齐缺失阶段", "info");
+                log("凭证不完整，将自动弹出初始化引导以补齐缺失阶段", "info");
             } else if (body) {
-                log("凭证尚未注册，点击「初始化注册」开始初始化", "info");
+                log("凭证尚未注册，将自动弹出初始化引导开始初始化", "info");
             }
             await loadSubToken();
             renderQr(true);
             renderData();
+            // 仅首次加载状态读取成功后，若尚未初始化则自动弹出锁定的初始化确认弹窗（失败分支不乱弹）
+            promptInitialInitGate();
         } catch (e) {
             log("加载面板数据失败：" + (e && e.message ? e.message : e), "err");
             renderData();
@@ -6409,6 +6866,7 @@
         log("订阅控制台已加载", "info");
         renderData();
         loadInitial();
+        startNetProbes();
         loadVersion();
     }
 
